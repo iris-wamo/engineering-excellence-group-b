@@ -25,7 +25,9 @@ class TaskCommentCreate(BaseModel):
 class TaskCommentResponse(BaseModel):
     id: int
     task_id: int
-    user_id: int
+    user_id: int | None = Field(
+        default=None, description="Author of the comment, null if the account was deleted."
+    )
     content: str
     created_at: datetime
 

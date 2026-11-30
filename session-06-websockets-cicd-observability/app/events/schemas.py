@@ -75,12 +75,7 @@ class TaskEvent(BaseModel):
             TaskEventType.comment_added,
             task,
             comment.user_id,
-            {
-                "comment_id": comment.id,
-                "author_id": comment.user_id,
-                "content": comment.content,
-                "created_at": comment.created_at.isoformat(),
-            },
+            {"comment_id": comment.id, "author_id": comment.user_id},
         )
 
     @classmethod

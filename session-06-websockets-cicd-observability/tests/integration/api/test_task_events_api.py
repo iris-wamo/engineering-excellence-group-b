@@ -14,7 +14,7 @@ from app.events.schemas import TaskEvent, TaskEventType
 from app.models.enums import ProjectRole, TaskStatus
 from app.models.task import Task
 from tests.fixtures.auth import auth_headers_for
-from tests.fixtures.events import stream_events
+from tests.fixtures.events import stream_entries, stream_events
 from tests.fixtures.factories import DataFactory
 
 
@@ -231,9 +231,29 @@ async def test_comment_publishes_exactly_one_comment_added_event(
     )
     assert event.actor_id == author.id
     assert event.request_id == "evt-comment-1"
-    assert event.data["comment_id"] == resp.json()["id"]
-    assert event.data["author_id"] == author.id
-    assert event.data["content"] == "This task is almost complete."
+    assert event.data == {"comment_id": resp.json()["id"], "author_id": author.id}
+
+
+async def test_comment_event_does_not_carry_the_comment_text(
+    client: AsyncClient, factory: DataFactory, redis_client: Redis
+) -> None:
+
+    secret = "Customer bank details: 1234 5678."
+    project = await factory.project()
+    author = await factory.member(project)
+    task = await factory.task(project)
+
+    resp = await client.post(
+        f"/api/v1/tasks/{task.id}/comments", json={"content": secret}, headers=author.headers
+    )
+
+    assert resp.status_code == 201
+    assert resp.json()["content"] == secret  # the author still gets it back over the API
+    [(_, fields)] = await stream_entries(redis_client)
+    # The whole serialized entry, so a leak anywhere in the payload fails this.
+    assert secret not in fields["payload"]
+    [event] = await stream_events(redis_client)
+    assert "content" not in event.data
 
 
 async def test_comment_event_reaches_the_pubsub_channel_too(

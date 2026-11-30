@@ -15,6 +15,8 @@ from app.core.config import settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+PRE_COMMENT_REVISION = "cbf85300077c"
+
 _base_url, _, _db_name = str(settings.database_url).rpartition("/")
 MIGRATIONS_DB_NAME = f"{_db_name}_migrations_test"
 MIGRATIONS_URL = f"{_base_url}/{MIGRATIONS_DB_NAME}"
@@ -79,7 +81,7 @@ def migrations_config() -> Generator[Config, None, None]:
     )
 
 
-def test_upgrade_head_then_downgrade_one(migrations_config: Config) -> None:
+def test_upgrade_head_then_downgrade_the_comment_table(migrations_config: Config) -> None:
     command.upgrade(migrations_config, "head")
 
     head = ScriptDirectory.from_config(migrations_config).get_current_head()
@@ -87,9 +89,9 @@ def test_upgrade_head_then_downgrade_one(migrations_config: Config) -> None:
     assert _table_exists("task_comment")
     assert _index_exists("ix_task_comment_task_id")
 
-    command.downgrade(migrations_config, "-1")
+    command.downgrade(migrations_config, PRE_COMMENT_REVISION)
 
-    assert _current_revision() != head
+    assert _current_revision() == PRE_COMMENT_REVISION
     assert not _table_exists("task_comment")
     assert not _index_exists("ix_task_comment_task_id")
     assert _table_exists("task")
@@ -110,6 +112,38 @@ def test_the_comment_table_matches_the_model(migrations_config: Config) -> None:
     )
 
     assert columns == (
-        "id:integer:NO, task_id:integer:NO, user_id:integer:NO, content:text:NO, "
+        "id:integer:NO, task_id:integer:NO, user_id:integer:YES, content:text:NO, "
         "created_at:timestamp with time zone:NO, updated_at:timestamp with time zone:NO"
     )
+
+
+def test_the_comment_author_fk_is_set_null(migrations_config: Config) -> None:
+    command.upgrade(migrations_config, "head")
+
+    rule = asyncio.run(
+        _scalar(
+            "SELECT confdeltype::text FROM pg_constraint "
+            "WHERE conrelid = 'task_comment'::regclass AND contype = 'f' "
+            "AND conkey = (SELECT array_agg(attnum) FROM pg_attribute "
+            "WHERE attrelid = 'task_comment'::regclass AND attname = 'user_id')"
+        )
+    )
+
+    assert rule == "n"
+
+
+def test_downgrading_the_author_change_restores_cascade(migrations_config: Config) -> None:
+    command.upgrade(migrations_config, "head")
+
+    command.downgrade(migrations_config, "-1")
+
+    nullable = asyncio.run(
+        _scalar(
+            "SELECT is_nullable FROM information_schema.columns "
+            "WHERE table_name = 'task_comment' AND column_name = 'user_id'"
+        )
+    )
+    assert nullable == "NO"
+    assert _table_exists("task_comment")
+
+    command.upgrade(migrations_config, "head")

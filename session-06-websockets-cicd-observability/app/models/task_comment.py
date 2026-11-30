@@ -18,8 +18,10 @@ class TaskComment(Base, TimestampMixin):
     task_id: Mapped[int] = mapped_column(
         ForeignKey("task.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
     content: Mapped[str] = mapped_column(Text, nullable=False)
 
     task: Mapped["Task"] = relationship()
-    user: Mapped["User"] = relationship()
+    user: Mapped["User | None"] = relationship()

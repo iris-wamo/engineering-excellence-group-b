@@ -1,7 +1,11 @@
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import ProjectRole
+from app.models.task_comment import TaskComment
+from app.models.user import User
 from tests.fixtures.auth import auth_headers_for
 from tests.fixtures.factories import MISSING_ID, DataFactory
 
@@ -143,6 +147,48 @@ async def test_a_task_without_comments_lists_nothing(
         "page_size": 10,
         "total_pages": 0,
     }
+
+
+async def test_a_comment_outlives_its_deleted_author(
+    client: AsyncClient, factory: DataFactory, db_session: AsyncSession
+) -> None:
+    project = await factory.project()
+    author = await factory.member(project)
+    reader = await factory.member(project)
+    task = await factory.task(project)
+    comment = await factory.comment(task, author.id, content="Still here afterwards")
+    task_id = task.id
+
+    await db_session.execute(delete(User).where(User.id == author.id))
+    await db_session.flush()
+    db_session.expire(comment)
+
+    response = await client.get(f"/api/v1/tasks/{task_id}/comments", headers=reader.headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["content"] == "Still here afterwards"
+    assert body["items"][0]["user_id"] is None
+    assert await db_session.scalar(select(func.count()).select_from(TaskComment)) == 1
+
+
+async def test_deleting_a_user_leaves_other_authors_comments_untouched(
+    factory: DataFactory, db_session: AsyncSession
+) -> None:
+    project = await factory.project()
+    leaver = await factory.member(project)
+    stayer = await factory.member(project)
+    task = await factory.task(project)
+    await factory.comment(task, leaver.id)
+    await factory.comment(task, stayer.id)
+
+    await db_session.execute(delete(User).where(User.id == leaver.id))
+    await db_session.flush()
+
+    authors = (await db_session.scalars(select(TaskComment.user_id).order_by(TaskComment.id))).all()
+    assert list(authors) == [None, stayer.id]
+    assert await db_session.scalar(select(func.count()).select_from(TaskComment)) == 2
 
 
 async def test_non_member_cannot_create_a_comment(

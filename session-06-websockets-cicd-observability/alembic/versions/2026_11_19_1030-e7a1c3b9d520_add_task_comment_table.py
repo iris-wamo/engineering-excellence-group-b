@@ -1,7 +1,7 @@
 """add task comment table
 
 Revision ID: e7a1c3b9d520
-Revises: d4e5f6a7b8c9
+Revises: cbf85300077c
 Create Date: 2026-11-19 10:30:00.000000
 
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "e7a1c3b9d520"
-down_revision: str | None = "d4e5f6a7b8c9"
+down_revision: str | None = "cbf85300077c"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

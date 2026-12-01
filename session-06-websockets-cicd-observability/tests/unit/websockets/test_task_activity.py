@@ -247,7 +247,9 @@ async def test_configured_cross_origin_is_allowed(
     authorization_state: AuthorizationState,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(task_activity.settings, "websocket_allowed_origins", ["http://localhost:3000"])
+    monkeypatch.setattr(
+        task_activity.settings, "websocket_allowed_origins", ["http://localhost:3000"]
+    )
     probe = WebSocketProbe(origin="http://localhost:3000")
 
     assert await probe.start() == {"type": "ready", "requires": "authenticate"}
@@ -445,9 +447,7 @@ async def test_missed_heartbeat_closes_and_removes_stale_connection(
         "workspace_id": 1,
     }
     assert (await probe.next_frame())["type"] == "heartbeat"
-    assert await probe.next_frame() == {
-        "close_code": task_activity.HEARTBEAT_TIMEOUT_CLOSE_CODE
-    }
+    assert await probe.next_frame() == {"close_code": task_activity.HEARTBEAT_TIMEOUT_CLOSE_CODE}
     await probe.disconnect()
 
     assert connection_registry.count == 0

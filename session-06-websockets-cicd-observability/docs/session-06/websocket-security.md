@@ -25,18 +25,19 @@ log authentication frames or their contents. Authentication must arrive within f
 seconds. Missing, invalid, expired, inactive-user, or unauthorized-workspace credentials
 are rejected with close code `4401` or `4403`.
 
-The automated rejection cases are: missing, malformed, or cross-origin `Origin`; no token;
+The automated rejection cases are: malformed or unlisted cross-origin `Origin`; no token;
 malformed/invalid JWT; expired JWT; inactive user; user outside the selected workspace;
 invalid workspace selection; and a workspace member without a role in the subscribed
 project. The tests assert the handshake denial, close code, or error frame for each case.
 
 ## Origin and transport requirements
 
-Every connection must include an `Origin` matching the request's scheme and host. Missing
-or different origins are rejected before the WebSocket upgrade; ASGI servers return an
-HTTP `403` handshake denial, not a WebSocket close code. This is a same-origin policy;
-cross-origin frontends need an explicit, reviewed allowlist rather than a permissive
-reflection rule.
+Connections without an `Origin` are permitted for non-browser clients. When an `Origin` is
+present, it must either match the request's scheme and host or be listed in the
+`WEBSOCKET_ALLOWED_ORIGINS` JSON-array setting (for example,
+`["http://localhost:3000"]` for a local frontend). Malformed or unlisted origins are
+rejected before the WebSocket upgrade; ASGI servers return an HTTP `403` handshake denial,
+not a WebSocket close code. Do not configure a permissive reflection rule.
 
 This application does not terminate TLS. A real deployment must expose only `wss://` to
 clients, terminate TLS at a trusted ingress, restrict accepted hosts, and configure
@@ -44,6 +45,9 @@ forwarded scheme/host handling so Origin validation sees the external origin. Pl
 `ws://` is suitable only for local development. WebSocket itself does not provide
 authentication, authorization, encryption, or protection against cross-site WebSocket
 hijacking; the application and deployment must supply those controls.
+
+The WebSocket still requires an access token in its first data frame regardless of Origin.
+Origin validation is an additional browser safeguard, not an authentication mechanism.
 
 ## Message contract and limits
 
@@ -63,7 +67,7 @@ Clients must answer each server `heartbeat` frame with a `pong` containing the s
 ```
 
 The server sends a heartbeat every 20 seconds and closes stale connections with code
-`1013` if the matching pong is not received within 10 seconds. Invalid, malformed, and
+`4408` if the matching pong is not received within 10 seconds. Invalid, malformed, and
 oversized messages return an error frame and do not by themselves disconnect the client:
 
 ```json
@@ -75,7 +79,8 @@ The protocol caps a message at 4,096 bytes and accepts at most 30 client message
 connection in any rolling 10-second window. Rate-limit violations return a `RATE_LIMITED`
 error frame. Other error codes include `AUTHENTICATION_REQUIRED` and `PROJECT_FORBIDDEN`.
 Close code `4400` indicates an invalid workspace selection; `4401` indicates authentication
-failure; `4403` indicates a workspace or project access failure after upgrade.
+failure; `4403` indicates a workspace or project access failure after upgrade; `4408`
+indicates heartbeat timeout; and `1011` indicates an unexpected server error.
 
 ## Authorization and lifecycle
 
@@ -83,16 +88,19 @@ The connection must belong to the resolved workspace. A project subscription is 
 only when the project belongs to that workspace and the user still has a project role.
 Workspace membership and project role/membership are checked again by
 `connection_registry.authorize_event` immediately before an event sender may deliver each
-event. A failed recheck closes the socket with code `4403`; periodic heartbeat checks also
-remove revoked subscribers even when no events are flowing.
+event. Each authentication or project-access check opens and closes its own database
+session; the connection registry retains only the session factory, avoiding concurrent use
+of one `AsyncSession` by the receive loop and an event sender. A failed recheck closes the
+socket with code `4403`; periodic heartbeat checks also remove revoked subscribers even
+when no events are flowing.
 
 This change provides the authorization gate and connection lifecycle only. It does not
 connect Redis or deliver task events; Redis fan-out and event delivery remain out of scope
 for this issue. Open sockets are tracked in-process and reflected by the
-`taskflow_websocket_connections` Prometheus gauge. A disconnect, auth rejection, stale
-heartbeat, or revoked subscription removes that socket from the registry.
+`taskflow_websocket_connections` Prometheus gauge, exported by the API's `/metrics`
+endpoint. A disconnect, auth rejection, stale heartbeat, or revoked subscription removes
+that socket from the registry.
 
 No token or message payload is logged by the WebSocket handler. Production deployments
 must also disable or redact credential/frame logging in ingress, proxy, tracing, and
-debugging systems. The Prometheus gauge is registered for the existing/future metrics
-endpoint; this issue does not add a `/metrics` route.
+debugging systems.

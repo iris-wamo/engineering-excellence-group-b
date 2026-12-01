@@ -7,19 +7,21 @@ from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Message
 
 from app.auth.security import create_access_token
-from app.db.session import get_db
+from app.db.session import get_sessionmaker
 from app.main import app
 from app.models.enums import ProjectRole
+from app.observability.metrics import connection_gauge
 from app.repositories.membership_repository import MembershipRepository
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.workspace_repository import WorkspaceRepository
 from app.websockets import task_activity
-from app.websockets.task_activity import connection_gauge, connection_registry
+from app.websockets.task_activity import connection_registry
 from tests.fixtures.auth import expired_token_for
 
 
@@ -37,6 +39,23 @@ class AuthorizationState:
 
     def add_project(self, project_id: int, workspace_id: int) -> None:
         self.projects[project_id] = workspace_id
+
+
+class MockSessionContext:
+    async def __aenter__(self) -> AsyncMock:
+        return AsyncMock(spec=AsyncSession)
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+
+class MockSessionFactory:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self) -> MockSessionContext:
+        self.calls += 1
+        return MockSessionContext()
 
 
 @pytest.fixture
@@ -90,13 +109,12 @@ def authorization_state(monkeypatch: pytest.MonkeyPatch) -> AuthorizationState:
 
 
 @pytest.fixture
-async def websocket_database() -> AsyncGenerator[None, None]:
-    async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
-        yield AsyncMock(spec=AsyncSession)
+async def websocket_database() -> AsyncGenerator[MockSessionFactory, None]:
+    mock_sessionmaker = MockSessionFactory()
 
-    app.dependency_overrides[get_db] = override_get_db
-    yield
-    app.dependency_overrides.pop(get_db, None)
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sessionmaker
+    yield mock_sessionmaker
+    app.dependency_overrides.pop(get_sessionmaker, None)
 
 
 class WebSocketProbe:
@@ -196,9 +214,11 @@ async def authenticate_and_subscribe(
     assert await probe.next_frame() == {"type": "subscribed", "project_id": project_id}
 
 
-@pytest.mark.parametrize("origin", [None, "https://attacker.example", "http://[invalid"])
+@pytest.mark.parametrize("origin", ["https://attacker.example", "http://[invalid"])
 async def test_missing_or_cross_origin_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState, origin: str | None
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    origin: str | None,
 ) -> None:
     probe = WebSocketProbe(origin=origin)
 
@@ -210,8 +230,35 @@ async def test_missing_or_cross_origin_is_rejected(
 
 
 @pytest.mark.unit
+async def test_missing_origin_is_allowed(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    probe = WebSocketProbe(origin=None)
+
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    await probe.disconnect()
+
+    assert connection_registry.count == 0
+
+
+@pytest.mark.unit
+async def test_configured_cross_origin_is_allowed(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(task_activity.settings, "websocket_allowed_origins", ["http://localhost:3000"])
+    probe = WebSocketProbe(origin="http://localhost:3000")
+
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    await probe.disconnect()
+
+    assert connection_registry.count == 0
+
+
+@pytest.mark.unit
 async def test_missing_token_is_rejected_and_registry_gauge_returns_to_zero(
-    websocket_database: None,
+    websocket_database: MockSessionFactory,
     authorization_state: AuthorizationState,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -228,7 +275,7 @@ async def test_missing_token_is_rejected_and_registry_gauge_returns_to_zero(
 
 @pytest.mark.unit
 async def test_invalid_jwt_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     probe = WebSocketProbe(workspace_id=1)
 
@@ -241,7 +288,7 @@ async def test_invalid_jwt_is_rejected(
 
 @pytest.mark.unit
 async def test_expired_jwt_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(10, 1)
     probe = WebSocketProbe(workspace_id=1)
@@ -255,7 +302,7 @@ async def test_expired_jwt_is_rejected(
 
 @pytest.mark.unit
 async def test_inactive_user_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(11, 1)
     authorization_state.users[11].is_active = False
@@ -270,7 +317,7 @@ async def test_inactive_user_is_rejected(
 
 @pytest.mark.unit
 async def test_user_from_another_workspace_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.workspaces.add(2)
     authorization_state.add_user(20, 2)
@@ -285,7 +332,7 @@ async def test_user_from_another_workspace_is_rejected(
 
 @pytest.mark.unit
 async def test_invalid_workspace_selection_is_rejected(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(21, 1)
     probe = WebSocketProbe(workspace_id="invalid")
@@ -299,7 +346,7 @@ async def test_invalid_workspace_selection_is_rejected(
 
 @pytest.mark.unit
 async def test_nonmember_cannot_subscribe_to_project(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(30, 1)
     authorization_state.add_project(300, 1)
@@ -324,18 +371,20 @@ async def test_nonmember_cannot_subscribe_to_project(
 
 @pytest.mark.unit
 async def test_project_membership_is_rechecked_before_event_authorization(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(40, 1)
     authorization_state.add_project(400, 1)
     authorization_state.project_members.add((40, 400))
     probe = WebSocketProbe(workspace_id=1)
     await authenticate_and_subscribe(probe, 40, 400, 1)
+    assert websocket_database.calls == 2
 
     authorization_state.project_members.remove((40, 400))
     connection = next(iter(connection_registry._connections.values()))
 
     assert not await connection_registry.authorize_event(connection.websocket, 400)
+    assert websocket_database.calls == 3
     assert await probe.next_frame() == {"close_code": 4403}
     assert connection_registry.count == 0
     assert connection_gauge._value.get() == 0
@@ -345,7 +394,7 @@ async def test_project_membership_is_rechecked_before_event_authorization(
 
 @pytest.mark.unit
 async def test_invalid_and_oversized_messages_do_not_disconnect_other_clients(
-    websocket_database: None, authorization_state: AuthorizationState
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
 ) -> None:
     authorization_state.add_user(50, 1)
     authorization_state.add_project(500, 1)
@@ -356,9 +405,17 @@ async def test_invalid_and_oversized_messages_do_not_disconnect_other_clients(
     await authenticate_and_subscribe(first, 50, 500, 1)
     await authenticate_and_subscribe(second, 50, 500, 1)
     await first.send("not-json")
-    assert (await first.next_frame())["code"] == "INVALID_MESSAGE"
+    assert await first.next_frame() == {
+        "type": "error",
+        "code": "INVALID_MESSAGE",
+        "message": "Expected a valid JSON object.",
+    }
     await first.send("x" * (task_activity.MAX_MESSAGE_BYTES + 1))
-    assert (await first.next_frame())["code"] == "MESSAGE_TOO_LARGE"
+    assert await first.next_frame() == {
+        "type": "error",
+        "code": "MESSAGE_TOO_LARGE",
+        "message": f"Messages must not exceed {task_activity.MAX_MESSAGE_BYTES} bytes.",
+    }
 
     await second.send_json({"type": "subscribe", "project_id": 500})
     assert await second.next_frame() == {"type": "subscribed", "project_id": 500}
@@ -373,7 +430,7 @@ async def test_invalid_and_oversized_messages_do_not_disconnect_other_clients(
 
 @pytest.mark.unit
 async def test_missed_heartbeat_closes_and_removes_stale_connection(
-    websocket_database: None,
+    websocket_database: MockSessionFactory,
     authorization_state: AuthorizationState,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -388,11 +445,95 @@ async def test_missed_heartbeat_closes_and_removes_stale_connection(
         "workspace_id": 1,
     }
     assert (await probe.next_frame())["type"] == "heartbeat"
-    assert await probe.next_frame() == {"close_code": 1013}
+    assert await probe.next_frame() == {
+        "close_code": task_activity.HEARTBEAT_TIMEOUT_CLOSE_CODE
+    }
     await probe.disconnect()
 
     assert connection_registry.count == 0
     assert connection_gauge._value.get() == 0
+
+
+@pytest.mark.unit
+async def test_project_revocation_is_rechecked_on_heartbeat(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(task_activity, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    authorization_state.add_user(70, 1)
+    authorization_state.add_project(700, 1)
+    authorization_state.project_members.add((70, 700))
+    probe = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(probe, 70, 700, 1)
+
+    authorization_state.project_members.remove((70, 700))
+    assert await probe.next_frame() == {"close_code": 4403}
+    await probe.disconnect()
+
+    assert connection_registry.count == 0
+    assert connection_gauge._value.get() == 0
+
+
+@pytest.mark.unit
+async def test_matching_pong_keeps_connection_alive(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(task_activity, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    authorization_state.add_user(80, 1)
+    probe = WebSocketProbe(workspace_id=1)
+
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    assert await probe.authenticate(create_access_token(80)) == {
+        "type": "authenticated",
+        "workspace_id": 1,
+    }
+    heartbeat = await probe.next_frame()
+    assert heartbeat["type"] == "heartbeat"
+    assert isinstance(heartbeat["nonce"], str)
+
+    await probe.send_json({"type": "pong", "nonce": heartbeat["nonce"]})
+    await probe.disconnect()
+
+    assert await probe.next_frame() == {"close_code": 1000}
+    assert connection_registry.count == 0
+
+
+@pytest.mark.unit
+async def test_unexpected_error_closes_with_server_error_code(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_authentication(*_: Any) -> bool:
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(task_activity, "_authenticate", fail_authentication)
+    probe = WebSocketProbe()
+
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    assert await probe.next_frame() == {"close_code": 1011}
+    assert probe.task is not None
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await probe.task
+
+    assert connection_registry.count == 0
+
+
+@pytest.mark.unit
+async def test_metrics_endpoint_exposes_websocket_gauge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(task_activity.settings, "metrics_token", None)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        response = await client.get("/metrics")
+
+    assert response.status_code == 200
+    assert b"taskflow_websocket_connections" in response.content
 
 
 @pytest.mark.unit

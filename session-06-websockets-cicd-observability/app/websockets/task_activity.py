@@ -11,13 +11,14 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
-from prometheus_client import Gauge
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.security import decode_access_token
 from app.auth.workspace_context import resolve_workspace_id
+from app.core.config import settings
 from app.core.exceptions import AppError, NotAuthenticatedError
-from app.db.session import get_db
+from app.db.session import get_sessionmaker
+from app.observability.metrics import connection_gauge
 from app.repositories.membership_repository import MembershipRepository
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.user_repository import UserRepository
@@ -29,19 +30,15 @@ MESSAGE_RATE_WINDOW_SECONDS = 10.0
 AUTHENTICATION_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_INTERVAL_SECONDS = 20.0
 HEARTBEAT_TIMEOUT_SECONDS = 10.0
+HEARTBEAT_TIMEOUT_CLOSE_CODE = 4408
 
-connection_gauge = Gauge(
-    "taskflow_websocket_connections",
-    "Number of currently open TaskFlow WebSocket connections.",
-)
-
-router = APIRouter(tags=["task-activity"])
+router = APIRouter(tags=["ws"])
 
 
 @dataclass
 class WebSocketConnection:
     websocket: WebSocket
-    db: AsyncSession
+    sessionmaker: async_sessionmaker[AsyncSession]
     user_id: int | None = None
     workspace_id: int | None = None
     project_id: int | None = None
@@ -73,8 +70,10 @@ class WebSocketConnectionRegistry:
     def __init__(self) -> None:
         self._connections: dict[int, WebSocketConnection] = {}
 
-    def add(self, websocket: WebSocket, db: AsyncSession) -> WebSocketConnection:
-        connection = WebSocketConnection(websocket=websocket, db=db)
+    def add(
+        self, websocket: WebSocket, sessionmaker: async_sessionmaker[AsyncSession]
+    ) -> WebSocketConnection:
+        connection = WebSocketConnection(websocket=websocket, sessionmaker=sessionmaker)
         self._connections[id(websocket)] = connection
         connection_gauge.set(len(self._connections))
         return connection
@@ -104,25 +103,33 @@ connection_registry = WebSocketConnectionRegistry()
 
 def _origin_is_allowed(websocket: WebSocket) -> bool:
     origin = websocket.headers.get("origin")
-    host = websocket.headers.get("host")
-    if not origin or not host:
-        return False
+    if not origin:
+        return True
 
-    expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
-    expected_origin = f"{expected_scheme}://{host}"
     try:
         parsed_origin = urlsplit(origin)
+        _ = parsed_origin.port
     except ValueError:
         return False
-    return (
-        parsed_origin.scheme in {"http", "https"}
-        and not parsed_origin.username
-        and not parsed_origin.password
-        and parsed_origin.path in {"", "/"}
-        and not parsed_origin.query
-        and not parsed_origin.fragment
-        and origin.rstrip("/").casefold() == expected_origin.casefold()
-    )
+    if (
+        parsed_origin.scheme not in {"http", "https"}
+        or not parsed_origin.hostname
+        or parsed_origin.username
+        or parsed_origin.password
+        or parsed_origin.path not in {"", "/"}
+        or parsed_origin.query
+        or parsed_origin.fragment
+    ):
+        return False
+    normalized_origin = f"{parsed_origin.scheme}://{parsed_origin.netloc}".casefold()
+
+    host = websocket.headers.get("host")
+    if host:
+        expected_scheme = "https" if websocket.url.scheme == "wss" else "http"
+        if normalized_origin == f"{expected_scheme}://{host}".casefold():
+            return True
+
+    return normalized_origin in settings.websocket_allowed_origins
 
 
 def _message_bytes(received: Mapping[str, Any]) -> bytes | None:
@@ -156,15 +163,15 @@ async def _can_access_project(connection: WebSocketConnection, project_id: int) 
     if connection.user_id is None or connection.workspace_id is None:
         return False
 
-    try:
+    async with connection.sessionmaker() as db:
         project = await ProjectRepository.get_by_id(
-            connection.db, project_id, workspace_id=connection.workspace_id
+            db, project_id, workspace_id=connection.workspace_id
         )
         if project is None:
             return False
 
         is_workspace_member = await WorkspaceRepository.is_user_in_workspace(
-            connection.db,
+            db,
             workspace_id=connection.workspace_id,
             user_id=connection.user_id,
         )
@@ -172,11 +179,9 @@ async def _can_access_project(connection: WebSocketConnection, project_id: int) 
             return False
 
         role = await MembershipRepository.get_role_in_project(
-            connection.db, user_id=connection.user_id, project_id=project_id
+            db, user_id=connection.user_id, project_id=project_id
         )
         return role is not None
-    finally:
-        await connection.db.rollback()
 
 
 async def _receive_frame(
@@ -256,30 +261,28 @@ async def _authenticate(
             await _close(websocket, 4401)
             return False
 
-        try:
-            user = await UserRepository.get_by_id(connection.db, user_id)
+        async with connection.sessionmaker() as db:
+            user = await UserRepository.get_by_id(db, user_id)
             if user is None or not user.is_active:
                 await _close(websocket, 4401)
                 return False
 
             try:
                 workspace_id = await resolve_workspace_id(
-                    connection.db, user, websocket.query_params.get("workspace_id")
+                    db, user, websocket.query_params.get("workspace_id")
                 )
             except AppError as error:
                 await _close(websocket, 4403 if error.status_code == 403 else 4400)
                 return False
 
             if not await WorkspaceRepository.is_user_in_workspace(
-                connection.db, workspace_id=workspace_id, user_id=user.id
+                db, workspace_id=workspace_id, user_id=user.id
             ):
                 await _close(websocket, 4403)
                 return False
 
             connection.user_id = user.id
             connection.workspace_id = workspace_id
-        finally:
-            await connection.db.rollback()
 
         await websocket.send_json({"type": "authenticated", "workspace_id": workspace_id})
         return True
@@ -291,9 +294,6 @@ async def _handle_message(
     message: dict[str, Any],
 ) -> None:
     message_type = message.get("type")
-    if message_type == "pong":
-        return
-
     if message_type == "subscribe":
         project_id = message.get("project_id")
         if not isinstance(project_id, int) or isinstance(project_id, bool) or project_id <= 0:
@@ -326,7 +326,7 @@ async def _serve_connection(
         now = time.monotonic()
         if pending_nonce is not None and heartbeat_deadline is not None:
             if now >= heartbeat_deadline:
-                await _close(websocket, 1013)
+                await _close(websocket, HEARTBEAT_TIMEOUT_CLOSE_CODE)
                 return
             wait_seconds = heartbeat_deadline - now
         else:
@@ -339,7 +339,7 @@ async def _serve_connection(
             return
         if timed_out:
             if pending_nonce is not None:
-                await _close(websocket, 1013)
+                await _close(websocket, HEARTBEAT_TIMEOUT_CLOSE_CODE)
                 return
             if connection.project_id is not None and not await _can_access_project(
                 connection, connection.project_id
@@ -366,7 +366,10 @@ async def _serve_connection(
 
 
 @router.websocket("/ws/task-activity")
-async def task_activity(websocket: WebSocket, db: Annotated[AsyncSession, Depends(get_db)]) -> None:
+async def task_activity(
+    websocket: WebSocket,
+    sessionmaker: Annotated[async_sessionmaker[AsyncSession], Depends(get_sessionmaker)],
+) -> None:
     """Authenticate and subscribe a client to project-scoped task activity."""
     if not _origin_is_allowed(websocket):
         await _close(websocket, 4403)
@@ -374,14 +377,18 @@ async def task_activity(websocket: WebSocket, db: Annotated[AsyncSession, Depend
 
     await websocket.accept()
     await websocket.send_json({"type": "ready", "requires": "authenticate"})
-    connection = connection_registry.add(websocket, db)
+    connection = connection_registry.add(websocket, sessionmaker)
     limiter = MessageRateLimiter()
+    close_code = 1000
 
     try:
         if await _authenticate(websocket, connection, limiter):
             await _serve_connection(websocket, connection, limiter)
     except WebSocketDisconnect:
         pass
+    except Exception:
+        close_code = 1011
+        raise
     finally:
         connection_registry.remove(websocket)
-        await _close(websocket, 1000)
+        await _close(websocket, close_code)

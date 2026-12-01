@@ -2,7 +2,7 @@
 
 ## Loom Video
 
-- **Status**: 
+- **Status**:
 - **Loom Link**: `[Add the recorded Loom URL here]`
 
 

@@ -7,7 +7,7 @@
 #   local        your machine (make release-deploy / rollback): persistent, for trying a tag
 #   production   the GitHub Actions job in release-deploy.yml, after approval, on main only
 #
-#   scripts/release.sh deploy <local|production> <image>    migrate, start, smoke test
+#   scripts/release.sh deploy <local|production> <image> [--no-migrate]   migrate, start, smoke test
 #   scripts/release.sh rollback <env> [--downgrade-to REV]   previous good digest, no upgrade
 #   scripts/release.sh status [env]
 #   scripts/release.sh down <env>                            stop the stack (volumes are kept)
@@ -91,6 +91,13 @@ smoke() {
     --url "$url" --project-id "$project_id" ${sha:+--expect-sha "$sha"}
 }
 
+# Prints t once alembic has run against the env's database, f on a fresh one.
+db_migrated() {
+  # shellcheck disable=SC2016 # $POSTGRES_* expand in the db container
+  echo "SELECT to_regclass('public.alembic_version') IS NOT NULL;" \
+    | compose "$1" exec -T db sh -c 'psql -qtA -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+}
+
 # deploy <env> <image> [--no-migrate]
 deploy() {
   local env=$1 ref=$2 migrate=${3:-}
@@ -106,13 +113,26 @@ deploy() {
   # fires: by then deploy's locals are gone and set -u would abort the handler. (check_env
   # has limited it to local|production, so it needs no quoting.)
   API_REPLACED=0
+  MIGRATING=0
   trap "on_failure $env" EXIT
 
   compose "$env" up -d --wait --wait-timeout "$WAIT_TIMEOUT" db mongo redis
+  local run_migrate=1
   if [ "$migrate" = "--no-migrate" ]; then
-    log "[$env] skipping migrations (rollback: this image may not know the newest revision)"
-  else
+    # A rollback skips the upgrade: this image may not know the newest revision. A fresh
+    # database (CI's production runner) has no schema yet, and any image can migrate that.
+    local migrated
+    migrated=$(db_migrated "$env")
+    case "$migrated" in
+      t) run_migrate=0
+         log "[$env] skipping migrations (rollback: this image may not know the newest revision)" ;;
+      f) log "[$env] --no-migrate, but the database is empty: migrating it to this image's head" ;;
+      *) die "cannot tell whether the $env database is migrated (got '$migrated')" ;;
+    esac
+  fi
+  if [ "$run_migrate" -eq 1 ]; then
     log "[$env] alembic upgrade head"
+    MIGRATING=1
     compose "$env" run --rm migrate
   fi
 
@@ -142,19 +162,20 @@ on_failure() {
   local logs="IMAGE=unused docker compose -p taskflow-$env -f compose.release.yaml --env-file .env.$env logs"
   if [ "${API_REPLACED:-0}" -eq 0 ]; then
     # Failed while starting db/mongo/redis or migrating: the previous api was never touched.
-    local previous
+    local previous service=db
     previous=$(running "$env")
+    [ "${MIGRATING:-0}" -eq 0 ] || service=migrate
     cat >&2 <<EOF
 
 ==> [$env] DEPLOY FAILED before the api was replaced: ${IMAGE:-?} never started.
     Still serving:  ${previous:-nothing (no earlier release)}
     Nothing to roll back; fix the cause and deploy again.
-    Logs:           $logs migrate
+    Logs:           $logs $service
 EOF
     return 0
   fi
   local how_back="make rollback"
-  [ "$env" = local ] || how_back="run the Release deploy workflow with the previous good tag"
+  [ "$env" = local ] || how_back="run the Release deploy workflow with the previous good tag and mode: rollback"
   cat >&2 <<EOF
 
 ==> [$env] DEPLOY FAILED: ${IMAGE:-?} is running but did not pass.
@@ -211,7 +232,10 @@ status() {
 }
 
 case "${1:-}" in
-  deploy) [ $# -eq 3 ] || die "usage: $0 deploy <env> <image>"; deploy "$2" "$3" ;;
+  deploy)
+    [ $# -eq 3 ] || { [ $# -eq 4 ] && [ "$4" = "--no-migrate" ]; } \
+      || die "usage: $0 deploy <env> <image> [--no-migrate]"
+    deploy "${@:2}" ;;
   rollback) [ $# -ge 2 ] || die "usage: $0 rollback <env> [--downgrade-to REV]"; rollback "${@:2}" ;;
   status) status "${2:-}" ;;
   down) check_env "${2:-}"; IMAGE=unused compose "$2" down ;;

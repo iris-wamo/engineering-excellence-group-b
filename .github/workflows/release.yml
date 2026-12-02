@@ -12,7 +12,8 @@ name: Release
 # Two environments: local (your machine, `make release-deploy TAG=sha-<sha>`, where a tag is
 # tried and rollback practised) and production (this job). Production here is simulated: each
 # run gets a fresh runner, so the database starts empty and nothing persists between runs.
-# Rolling production back = running release-deploy.yml by hand with the previous good tag.
+# Rolling production back = running release-deploy.yml by hand with the previous good tag
+# and mode: rollback.
 on:
   workflow_run:
     workflows: ["Session quality gate"]

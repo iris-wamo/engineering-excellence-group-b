@@ -64,10 +64,13 @@ branches (main). A newer run waiting for approval replaces an older waiting one,
 approver always approves the latest green build.
 
 **Production rollback.** Run *Release deploy* by hand (Actions → Release deploy → Run workflow,
-from main) with the previous good tag, e.g. `sha-<previous commit>`. It goes through the same
-approval and smoke test. Production here is simulated: each run gets a fresh runner, so its
-database starts empty and disappears afterwards. The CI run proves the image migrates a fresh
-database, starts and passes the smoke test; it cannot show rollback against existing data.
+from main) with the previous good tag, e.g. `sha-<previous commit>`, and **mode: rollback**.
+That mode skips `alembic upgrade head` on an already-migrated database, like `make rollback`:
+the older image does not know the newest revision, so the upgrade would fail. It goes through
+the same approval and smoke test. Production here is simulated: each run gets a fresh runner, so
+its database starts empty and disappears afterwards. On that empty database rollback mode still
+migrates, to the old image's own head. The CI run proves the image migrates a fresh database,
+starts and passes the smoke test; it cannot show rollback against existing data.
 
 **Local, where rollback matters.** The local stack is persistent and uses the same script and
 images:

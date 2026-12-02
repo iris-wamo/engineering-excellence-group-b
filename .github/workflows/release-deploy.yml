@@ -4,7 +4,7 @@ name: Release deploy
 # locally, then smoke tests it. Two ways in:
 #   - called by release.yml after every green push to main, with the new image's digest
 #   - run by hand (Actions > Release deploy > Run workflow, from main) with an existing tag:
-#     this is the rollback, e.g. tag = sha-<previous good commit>, or a v* release tag
+#     the rollback is tag = sha-<previous good commit> (or a v* tag) with mode: rollback
 #
 # Configuration comes from the GitHub environment ("production"):
 #   secrets   POSTGRES_PASSWORD, JWT_SECRET_KEY, SMOKE_PASSWORD
@@ -29,6 +29,11 @@ on:
         description: Image tag to deploy to production (e.g. sha-<previous good commit>, v1.2.3)
         type: string
         required: true
+      mode:
+        description: Pick rollback when going back to an older tag (skips the upgrade on a migrated database)
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
 
 permissions: {}
 
@@ -54,6 +59,8 @@ jobs:
       ENV_NAME: ${{ inputs.environment || 'production' }}
       # A digest from release.yml, or the hand-picked tag (release.sh pins it to its digest)
       IMAGE_REF: ${{ inputs.image || format('ghcr.io/iris-wamo/taskflow-api:{0}', inputs.tag) }}
+      # Only a hand-run rollback skips migrations; release.yml's calls always migrate
+      NO_MIGRATE: ${{ inputs.mode == 'rollback' && '--no-migrate' || '' }}
     defaults:
       run:
         working-directory: ${{ env.CURRENT_SESSION }}
@@ -91,7 +98,7 @@ jobs:
           } >> ".env.$ENV_NAME"
 
       - name: Deploy and smoke test
-        run: scripts/release.sh deploy "$ENV_NAME" "$IMAGE_REF"
+        run: scripts/release.sh deploy "$ENV_NAME" "$IMAGE_REF" ${NO_MIGRATE:+"$NO_MIGRATE"}
 
       - name: Record the release
         run: |

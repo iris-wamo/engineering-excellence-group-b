@@ -17,7 +17,9 @@ INSERT INTO project_user (project_id, user_id, role)
 SELECT p.id, u.id, 'owner'
 FROM project p, "user" u
 WHERE p.workspace_id = 1 AND p.slug = 'release-smoke-test' AND u.email = :'email'
-ON CONFLICT DO NOTHING;
+-- Only the repeat run's "already a member" row is skipped. A different owner already on the
+-- project (e.g. after changing SMOKE_EMAIL) violates one_owner_per_project and fails here.
+ON CONFLICT (project_id, user_id) DO NOTHING;
 
 SELECT p.id AS smoke_project_id
 FROM project p

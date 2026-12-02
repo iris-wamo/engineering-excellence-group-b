@@ -1,8 +1,9 @@
 """Application settings loaded from the environment."""
 
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, MongoDsn, PostgresDsn, RedisDsn, model_validator
+from pydantic import Field, MongoDsn, PostgresDsn, RedisDsn, field_validator, model_validator
 from taskflow_shared.config import BaseAppSettings
 from taskflow_shared.enums.common import Environment
 
@@ -13,6 +14,7 @@ class Settings(BaseAppSettings):
     database_url: PostgresDsn
     mongo_url: MongoDsn
     mongo_db: str
+    websocket_allowed_origins: list[str] = Field(default_factory=list)
 
     # Redis: task events are published to a Pub/Sub channel and a Stream side by side
     # (see docs/session-05/redis-pubsub-vs-streams.md).
@@ -73,6 +75,30 @@ class Settings(BaseAppSettings):
 
     # Multi-tenancy fallback for unauthenticated requests
     allow_anonymous_default_workspace: bool = True
+
+    @field_validator("websocket_allowed_origins")
+    @classmethod
+    def validate_websocket_allowed_origins(cls, origins: list[str]) -> list[str]:
+        normalized_origins: list[str] = []
+        for origin in origins:
+            try:
+                parsed_origin = urlsplit(origin)
+                _ = parsed_origin.port
+            except ValueError as error:
+                raise ValueError("websocket_allowed_origins must contain valid origins") from error
+            if (
+                parsed_origin.scheme not in {"http", "https"}
+                or not parsed_origin.hostname
+                or parsed_origin.username
+                or parsed_origin.password
+                or parsed_origin.path not in {"", "/"}
+                or parsed_origin.query
+                or parsed_origin.fragment
+                or origin != origin.strip()
+            ):
+                raise ValueError("websocket_allowed_origins must contain valid origins")
+            normalized_origins.append(origin.rstrip("/").casefold())
+        return normalized_origins
 
     @model_validator(mode="after")
     def validate_jwt_secret_key(self) -> "Settings":

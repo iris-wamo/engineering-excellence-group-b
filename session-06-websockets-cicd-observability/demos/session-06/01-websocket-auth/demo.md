@@ -1,147 +1,82 @@
 # Demo 01 — WebSocket Authentication and Access
 
 ## Loom Video
-- **Loom Video Status**: **MANUAL FOLLOW-UP REQUIRED** (No Loom recording exists in the repository. A video link was not invented; record a 2–3 minute walkthrough and paste the URL here).
-- **Loom Link**: `[Manual Follow-up: Insert Loom recording URL here once recorded]`
-- **Recording Instructions**: Record a 2–3 minute walkthrough demonstrating:
-  1. The task summary endpoint returning the 4 required pieces of data.
-  2. Executing `uv run python scripts/demo_async_vs_blocking.py` to highlight the side-by-side concurrency timing table (2.43x speedup vs thread pool; ~7.5x vs loop starvation).
-  3. The simulated timeout case triggering an HTTP 504 Gateway Timeout with the standard ADR-001 error response envelope.
 
----
+- **Status**:
+- **Loom Link**: `[Add the recorded Loom URL here]`
+
 
 ## Objective
-Demonstrate the concrete engineering impact of asynchronous programming in FastAPI:
-1. Show how non-blocking I/O multiplexing (`asyncio.sleep`) allows multiple concurrent requests to overlap on a single thread.
-2. Demonstrate how synchronous blocking operations (`time.sleep`) offloaded to a bounded thread pool (`max_workers=4`) process in batches, and how accidental synchronous blocking directly inside `async def` starves the event loop (tested in `test_sync_call_inside_async_starves_event_loop`).
-3. Verify that external call timeouts prevent hung dependencies from starving application resources by returning a standard HTTP 504 error response envelope.
 
----
+Demonstrate first-frame token authentication, workspace/project authorization, Origin
+handling, revalidation after membership revocation, heartbeat behavior, and rejected
+message handling for the task-activity WebSocket.
 
 ## Scenario
-A project dashboard calls a `GET /api/v1/tasks/summary` endpoint to display task metrics (status breakdown, overdue count, assigned count) combined with health telemetry from a simulated external metrics microservice. We compare how the API behaves when multiple team members load their dashboards simultaneously under non-blocking async vs synchronous blocking execution.
 
----
+A client connects to `/api/v1/ws/task-activity`, authenticates with an access token in the
+first frame, and requests a project subscription. The server rejects missing or invalid
+credentials and unauthorized workspace/project access. It rechecks active project access
+on heartbeat and immediately before event delivery.
 
-## Commands / Steps Used
+## Steps
 
 ```bash
-# 1. Run integration tests (normal summary, blocking summary, timeouts, workspace isolation, concurrency)
-uv run pytest tests/integration/api/test_task_summary_api.py -v
-
-# 2. Run unit tests for Pydantic schemas
-uv run pytest tests/unit/schemas/test_task_summary_schema.py -v
-
-# 3. Execute the automated benchmark and demonstration script
-uv run python scripts/demo_async_vs_blocking.py --concurrency 10 --delay 0.2 --timeout 1.0
-
-# 4. Direct curl test — Normal async summary
-curl -s -X GET "http://localhost:8000/api/v1/tasks/summary?external_delay=0.2&external_timeout=1.0" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -H "X-Workspace-ID: 1" | jq .
-
-# 5. Direct curl test — External timeout trigger
-curl -s -X GET "http://localhost:8000/api/v1/tasks/summary?external_delay=1.5&external_timeout=0.5" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -H "X-Workspace-ID: 1" | jq .
+uv run pytest tests/unit/websockets/test_task_activity.py -v
 ```
 
----
+The tests use the real ASGI endpoint with mocked repositories and a WebSocket probe; no
+PostgreSQL or MongoDB service is required.
 
-## Expected Behavior
-1. **Async Endpoint (`/tasks/summary`)**:
-   Under 10 concurrent requests with 0.2s external delay, all requests should overlap on the asyncio event loop and complete in $\approx 0.2\text{s} - 0.3\text{s}$ total.
-2. **Blocking Endpoint (`/tasks/summary/blocking`)**:
-   Under 10 concurrent requests with 0.2s external delay, the blocking external call is offloaded to a bounded `ThreadPoolExecutor(max_workers=4)`. Because the pool is limited to 4 workers, requests process in batches ($4 + 4 + 2$), completing in $\approx 3 \times 0.2\text{s} \approx 0.65\text{s}$ total. (By contrast, un-offloaded synchronous calls directly inside `async def` starve the event loop thread, serializing to $\approx 10 \times 0.2\text{s} = 2.0\text{s}$, as demonstrated in `test_sync_call_inside_async_starves_event_loop`).
-3. **Timeout Case**:
-   When external delay exceeds the timeout threshold (e.g. 1.2s delay vs 0.5s timeout), the API should abort at the 0.5s deadline and return HTTP 504 with code `EXTERNAL_SERVICE_TIMEOUT`.
+## Expected
 
----
+- Missing or expired credentials close with `4401`.
+- A user outside the selected workspace closes with `4403`.
+- A non-member project subscription returns `PROJECT_FORBIDDEN`; the connection stays open
+  so the client can respond or choose another project.
+- Invalid and oversized messages return error frames.
+- Revoking project access is detected by heartbeat and closes with `4403`.
+- A matching heartbeat pong keeps the connection alive; a missed pong closes with `4408`.
+- Unexpected server errors close with `1011`.
 
-## Actual Findings
+## Findings
 
-Execution of `scripts/demo_async_vs_blocking.py`:
-
-```
-===========================================================================
- SIDE-BY-SIDE PERFORMANCE COMPARISON SUMMARY
-===========================================================================
-Endpoint                           | Requests | Total Time   | Avg Latency
------------------------------------+----------+--------------+-------------
-GET /api/v1/tasks/summary (Async)  | 10       |     0.268s  |     0.255s
-GET /tasks/summary/blocking (Sync) | 10       |     0.653s  |     0.403s
----------------------------------------------------------------------------
-Concurrency Speedup: 2.43x faster with non-blocking async!
-```
-
----
+The tested outcomes match the expected policy. The project subscription rejection is an
+error frame rather than a close: the protocol keeps the authenticated socket open, while
+heartbeat and event-time rechecks close a revoked subscriber.
 
 ## Evidence
 
-### 1. Successful Task Summary Response (HTTP 200 OK)
-All four required pieces of data returned:
-```json
-{
-  "workspace_id": 1,
-  "counts_by_status": {
-    "todo": 4,
-    "in_progress": 8,
-    "review": 0,
-    "done": 0
-  },
-  "overdue_count": 4,
-  "assigned_count": 12,
-  "total_count": 12,
-  "external_service": {
-    "service": "workload_service",
-    "status": "healthy",
-    "latency_ms": 201.1,
-    "mode": "async"
-  }
-}
+Observed by the ASGI endpoint tests:
+
+| Attempt | Observed result |
+| --- | --- |
+| No authentication frame before timeout | Close `4401` |
+| Expired token in the authentication frame | Close `4401` |
+| User requests a workspace they do not belong to | Close `4403` |
+| User subscribes to a project without a project role | `{"type":"error","code":"PROJECT_FORBIDDEN","message":"You are not authorized to subscribe to this project."}`; connection remains open |
+| Invalid JSON message | `{"type":"error","code":"INVALID_MESSAGE","message":"Expected a valid JSON object."}` |
+| Message larger than 4,096 bytes | `{"type":"error","code":"MESSAGE_TOO_LARGE","message":"Messages must not exceed 4096 bytes."}` |
+| Project access revoked while idle | Close `4403` on the next heartbeat recheck |
+| Matching pong nonce | Connection remains open until client disconnects |
+| Missed pong deadline | Close `4408` |
+| Unexpected server exception | Close `1011`, exception remains visible to the server |
+
+Latest automated run:
+
+```text
+19 passed
 ```
 
-### 2. External Call Timeout Error Response (HTTP 504 Gateway Timeout)
-Enforced in 0.520s against a 1.2s delay:
-```json
-{
-  "error": {
-    "code": "EXTERNAL_SERVICE_TIMEOUT",
-    "message": "External service timed out",
-    "details": [
-      {
-        "field": "external_call",
-        "message": "Call exceeded the configured timeout of 0.5s"
-      }
-    ]
-  }
-}
-```
-
-### 3. Automated Test Suite Output
-```
-tests/integration/api/test_task_summary_api.py::test_async_task_summary_success_with_all_four_pieces_of_data PASSED
-tests/integration/api/test_task_summary_api.py::test_blocking_task_summary_success_matches_structure PASSED
-tests/integration/api/test_task_summary_api.py::test_async_summary_external_call_timeout_returns_504 PASSED
-tests/integration/api/test_task_summary_api.py::test_blocking_summary_external_call_timeout_returns_504 PASSED
-tests/integration/api/test_task_summary_api.py::test_summary_workspace_isolation PASSED
-tests/integration/api/test_task_summary_api.py::test_summary_empty_workspace_returns_zero_counts PASSED
-tests/integration/api/test_task_summary_api.py::test_async_summary_concurrency_non_blocking_behavior PASSED
-tests/integration/api/test_task_summary_api.py::test_task_summary_due_date_boundary_conditions PASSED
-tests/integration/api/test_task_summary_api.py::test_task_summary_query_parameter_validation PASSED
-============================== 9 passed in 1.04s ===============================
-```
-
----
+The `/metrics` endpoint also returned HTTP `200` and included
+`taskflow_websocket_connections` in the Prometheus exposition.
 
 ## What We Learned
-1. **Async allows cooperative I/O multiplexing**: When operations yield via `await asyncio.sleep()`, the server handles concurrent requests on a single thread without CPU contention.
-2. **Blocking code in `async def` is fatal**: A single `time.sleep()` call or blocking library call freezes the entire worker process, creating head-of-line blocking for all subsequent requests.
-3. **Timeouts are critical fault barriers**: Without strict timeouts (`asyncio.wait_for`), slow downstream services cause connection pools to deplete and cascade failures back to the client.
-4. **Where async is NOT enough**: CPU-heavy tasks or long-running workflows (> 2-3s) cannot run safely inside API coroutines; they must be offloaded to Celery background workers.
 
----
-
-## Open Questions
-1. **Caching (Issue #99)**: Should summary metrics be cached in Redis with a short TTL (e.g. 15–30s) or invalidated on task mutations (`create`, `status`, `assign`)?
-2. **Background Jobs (Issue #101)**: Should long-running data exports and batch reports be processed via Celery task queues instead of synchronous/asynchronous HTTP endpoints?
+- A first-frame token avoids putting bearer credentials in URLs or handshake metadata.
+- A rejected project subscription is distinct from a revoked subscription: the former
+  returns an error frame, while the latter closes the socket on revalidation.
+- Each authorization check uses its own short-lived database session, so event fan-out
+  cannot concurrently use the receive loop's session.
+- Origin checks are an additional browser safeguard; first-frame token validation remains
+  mandatory for every client.

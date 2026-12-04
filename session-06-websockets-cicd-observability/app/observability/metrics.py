@@ -6,7 +6,7 @@ values (task names, outcomes); IDs go in the logs.
 
 import secrets
 
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -23,6 +23,10 @@ CELERY_TASK_DURATION = Histogram(
     "Time a Celery task run took, by task name.",
     ["task"],
     buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+connection_gauge = Gauge(
+    "taskflow_websocket_connections",
+    "Number of currently open TaskFlow WebSocket connections.",
 )
 
 

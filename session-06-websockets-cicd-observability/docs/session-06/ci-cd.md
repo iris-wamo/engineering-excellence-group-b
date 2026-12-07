@@ -36,6 +36,7 @@ merge to main
             publish    one multi-arch image: ghcr.io/iris-wamo/taskflow-api:sha-<full sha>
             production release-deploy.yml: waits for approval, then runs that digest,
                        migrates and smoke tests it
+            iris       waits for approval (iris-approval), then asks Iris to run that digest
 git tag v1.2.3 (on a commit already built from main)
   └─ release.yml: adds :v1.2.3 to that commit's existing image (no rebuild)
 ```
@@ -71,6 +72,15 @@ the same approval and smoke test. Production here is simulated: each run gets a 
 its database starts empty and disappears afterwards. On that empty database rollback mode still
 migrates, to the old image's own head. The CI run proves the image migrates a fresh database,
 starts and passes the smoke test; it cannot show rollback against existing data.
+
+**Iris (the real deployment).** After production passes, the `iris` job waits for approval in
+the `iris-approval` environment, then records a GitHub Deployment (environment `iris`) holding
+the image digest. It has no secrets and no access to Iris: a deploy agent on Iris polls for that
+request, checks that it came from an approved run of `release.yml` on main for the commit the
+image was built from, then pulls the digest, migrates, starts it on the team network and checks
+`/version` through the team's address. The result appears under Code → Deployments → `iris`
+(success, failure with the reason, or error if the request was rejected). If the new release
+fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris.
 
 **Local, where rollback matters.** The local stack is persistent and uses the same script and
 images:

@@ -7,6 +7,8 @@ name: Release
 #   publish     one multi-arch image, tagged sha-<full commit sha>
 #   production  wait for approval (GitHub environment "production"), then run that digest on
 #               the runner (compose.release.yaml), migrate and smoke test it
+#   iris        wait for approval (GitHub environment "iris-approval"), then ask Iris to run
+#               that digest (a GitHub Deployment the Iris deploy agent picks up)
 # A pushed v* git tag adds that version tag to the commit's existing image. It never rebuilds.
 #
 # Two environments: local (your machine, `make release-deploy TAG=sha-<sha>`, where a tag is
@@ -148,6 +150,39 @@ jobs:
     permissions:
       contents: read
       packages: read
+
+  # Asks Iris (the self-hosted platform) to run the image that just passed production. It holds
+  # no secrets and deploys nothing itself: after approval it records a GitHub Deployment
+  # (environment "iris"), and the deploy agent on Iris picks it up within a minute, deploys,
+  # verifies through the team's vhost and reports the result back on that Deployment
+  # (Code → Deployments → iris). The agent accepts a request only from an approved run of this
+  # workflow on main, for the commit the image was built from.
+  iris:
+    name: Request the Iris deploy
+    needs: [publish, production]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: iris-approval
+    permissions:
+      deployments: write
+    steps:
+      - name: Create the deploy request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The commit the quality gate checked and the image was built from (not $GITHUB_SHA,
+          # which for a workflow_run event is whatever main points at now)
+          REF: ${{ github.event.workflow_run.head_sha }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          jq -n --arg ref "$REF" --arg image "$IMAGE" --argjson run "$GITHUB_RUN_ID" \
+            '{ref: $ref, environment: "iris", auto_merge: false, required_contexts: [],
+              description: "Iris deploy request", payload: {image: $image, run_id: $run, rollback: false}}' \
+            | gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq '"Deployment \(.id) for \(.sha)"'
+          {
+            echo "### Iris"
+            echo "Requested \`$IMAGE\`. The Iris deploy agent picks it up within a minute;"
+            echo "its result: https://github.com/$GITHUB_REPOSITORY/deployments/iris"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   version-tag:
     name: Tag release ${{ github.ref_name }}

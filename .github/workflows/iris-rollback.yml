@@ -1,0 +1,131 @@
+name: Iris rollback
+
+# Puts Iris (the self-hosted platform) back on an earlier release. Run it by hand from main
+# (Actions > Iris rollback > Run workflow) with the tag to go back to, e.g.
+# sha-<previous good commit> or v1.2.3. New releases reach Iris through release.yml, never here.
+#
+#   resolve  checks the tag, pins it to its digest and reads the commit the image was built
+#            from (GIT_SHA), before anyone is asked to approve
+#   request  waits for approval (GitHub environment "iris-approval"), then records a GitHub
+#            Deployment (environment "iris") for that commit with rollback: true
+#
+# It holds no secrets and touches nothing on Iris. The deploy agent there accepts the request
+# only from an approved manual run of this workflow on main, created during the run, used once,
+# for an image built from a commit on main. It then starts that image without migrating and
+# reports the result under Code > Deployments > iris. Production rollbacks stay in
+# release-deploy.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to go back to on Iris (e.g. sha-<previous good commit>, v1.2.3)
+        type: string
+        required: true
+
+permissions: {}
+
+env:
+  IMAGE_REPO: ghcr.io/iris-wamo/taskflow-api
+
+jobs:
+  # No permissions: the package is public and nothing is written
+  resolve:
+    name: Resolve the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Check the request
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error title=Not main::Run this workflow from main. Iris only accepts requests from runs on main."
+            exit 1
+          fi
+          # A Docker tag, e.g. sha-<40 hex> or v1.2.3 (checked here, so it can't inject anything below)
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error title=Bad tag::'$TAG' is not an image tag, e.g. sha-<commit sha> or v1.2.3."
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Pin the tag to its digest and read its commit
+        id: resolve
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # The digest the tag points at now; Iris gets the digest, so moving the tag later changes nothing
+          if ! digest=$(docker buildx imagetools inspect "$IMAGE_REPO:$TAG" --format '{{json .Manifest}}' \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])') \
+              || ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error title=No digest::Could not resolve $IMAGE_REPO:$TAG to a digest. Is the tag right?"
+            exit 1
+          fi
+          image="$IMAGE_REPO@$digest"
+          # GIT_SHA baked in by the Dockerfile. A multi-arch image has one config per platform:
+          # they must all name the same commit. Iris checks it again against the request.
+          if ! sha=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          configs = [data] if "config" in data else list(data.values())
+          shas = {
+              env.removeprefix("GIT_SHA=")
+              for c in configs
+              for env in (c.get("config") or {}).get("Env") or []
+              if env.startswith("GIT_SHA=")
+          }
+          if len(shas) != 1:
+              sys.exit(f"expected one GIT_SHA across the image, found {sorted(shas) or None}")
+          print(shas.pop())
+          ') || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=No commit::$image does not say which commit it was built from (GIT_SHA)."
+            exit 1
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Iris rollback"
+            echo "- Tag: \`$IMAGE_REPO:$TAG\`"
+            echo "- Image: \`$image\`"
+            echo "- Built from: \`$sha\`"
+            echo
+            echo "Approve **iris-approval** only if this is the earlier release you mean: Iris starts it"
+            echo "without migrating and doesn't check that it is older. Reject any Release run still"
+            echo "waiting in iris-approval, or it deploys over this rollback once approved."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # After approval, record the request the Iris deploy agent picks up
+  request:
+    name: Request the Iris rollback
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: iris-approval
+    # Shared with release.yml's iris job: one Iris request waits for approval at a time
+    concurrency:
+      group: iris-request
+      cancel-in-progress: false
+    permissions:
+      deployments: write
+    steps:
+      - name: Create the rollback request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The commit the image was built from: Iris checks the image's GIT_SHA against it
+          REF: ${{ needs.resolve.outputs.sha }}
+          IMAGE: ${{ needs.resolve.outputs.image }}
+        run: |
+          jq -n --arg ref "$REF" --arg image "$IMAGE" --argjson run "$GITHUB_RUN_ID" \
+            '{ref: $ref, environment: "iris", auto_merge: false, required_contexts: [],
+              description: "Iris rollback request", payload: {image: $image, run_id: $run, rollback: true}}' \
+            | gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq '"Deployment \(.id) for \(.sha)"'
+          {
+            echo "### Iris"
+            echo "Requested a rollback to \`$IMAGE\` (built from \`$REF\`). The Iris deploy agent"
+            echo "picks it up within a minute; its result: https://github.com/$GITHUB_REPOSITORY/deployments/iris"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -45,6 +45,7 @@ git tag v1.2.3 (on a commit already built from main)
 |---|---|
 | Image build and publish | `.github/workflows/release.yml` |
 | Production deploy, and production rollback (run by hand) | `.github/workflows/release-deploy.yml` |
+| Iris rollback (run by hand) | `.github/workflows/iris-rollback.yml` |
 | Release stack | `compose.release.yaml` |
 | Local deploy and rollback | `scripts/release.sh`, `make release-deploy / rollback / release-status / release-down` |
 | Smoke test | `scripts/smoke_test.py` (+ `docker/release/smoke-fixture.sql`), unit tests in `tests/unit/test_smoke_test.py` |
@@ -81,6 +82,29 @@ image was built from, then pulls the digest, migrates, starts it on the team net
 `/version` through the team's address. The result appears under Code → Deployments → `iris`
 (success, failure with the reason, or error if the request was rejected). If the new release
 fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris.
+
+**Iris rollback.** When a release passed its checks on Iris but turns out to be bad, run
+*Iris rollback* by hand (Actions → Iris rollback → Run workflow, from main) with the tag to go
+back to (e.g. `sha-<previous good commit>` or `v1.2.3`). The `resolve` job checks the tag, pins
+it to its digest and reads the commit the image was built from (`GIT_SHA`), and shows both in
+the run summary. After approval in `iris-approval`, the `request` job records a Deployment
+(environment `iris`) for that commit with `rollback: true`. The Iris agent accepts it only from
+an approved manual run of `iris-rollback.yml` on main, created during that run, once per run,
+for an image built from a commit on main. It then starts that image **without migrating**
+(expand, then contract applies, see below) and verifies it like any deploy.
+
+- If it passes, the agent drops the release it left from its list of good releases, so an
+  automatic rollback never picks it again.
+- If the earlier image fails its checks, the agent goes back to the newest good release, which
+  is normally the one you were leaving. The Deployment says so.
+- The agent doesn't check that the tag is older than what runs now. Approve only the release you
+  mean to go back to.
+- Reject any *Release* run still waiting in `iris-approval`, or it deploys over the rollback once
+  approved. Both workflows' Iris jobs share the `iris-request` concurrency group, so Iris
+  requests go one at a time, and a newer queued request replaces an older queued one.
+
+Only rollbacks can be requested this way; new code reaches Iris through `release.yml` after the
+quality gate.
 
 **Local, where rollback matters.** The local stack is persistent and uses the same script and
 images:

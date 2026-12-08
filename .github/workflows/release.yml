@@ -163,6 +163,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: iris-approval
+    # Shared with iris-rollback.yml: one Iris request waits for approval at a time
+    concurrency:
+      group: iris-request
+      cancel-in-progress: false
     permissions:
       deployments: write
     steps:

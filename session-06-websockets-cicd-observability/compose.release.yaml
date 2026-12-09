@@ -1,5 +1,6 @@
-# Release stacks: run one already-built image (IMAGE) as "local" (your machine) or "production"
-# (the GitHub Actions job in release-deploy.yml).
+# Release stacks: run one already-built image (IMAGE) as "local" (your machine) or "preprod"
+# (the GitHub Actions job in release-deploy.yml). Production is Iris, which has its own
+# compose file in the iris-platform repo.
 # Standalone on purpose (not merged with compose.yaml / compose.override.yaml): no build
 # section, no source mounts, so the code that runs is exactly the code in the image.
 #
@@ -12,7 +13,7 @@
 #   IMAGE (set by the script), ENVIRONMENT, API_PORT, POSTGRES_PASSWORD, JWT_SECRET_KEY
 
 x-app-env: &app-env
-  ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT (staging for the local stack, production in CI) in .env.<env>}
+  ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT (staging for the local stack, production in preprod) in .env.<env>}
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-taskflow}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.<env>}@db:5432/${POSTGRES_DB:-taskflow}
   MONGO_URL: mongodb://mongo:27017
   MONGO_DB: ${MONGO_DB:-taskflow}
@@ -89,7 +90,7 @@ services:
     <<: *app-image
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *app-env
-    # The only published port, on the host loopback (local 8001, production 8002).
+    # The only published port, on the host loopback (local 8001, preprod 8002).
     ports:
       - "127.0.0.1:${API_PORT:?Set API_PORT in .env.<env>}:8000"
     # Replaces the image's /docs probe; start_interval lets `up --wait` see it healthy within

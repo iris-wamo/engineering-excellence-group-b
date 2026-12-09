@@ -1,14 +1,14 @@
 name: Release deploy
 
-# One production deploy. Runs an already-pushed image with the same scripts/release.sh used
-# locally, then smoke tests it. Two ways in:
+# One preprod deploy: runs an already-pushed image on a throwaway runner with the same
+# scripts/release.sh used locally, migrates a fresh database and smoke tests it. It serves no
+# users; production is Iris (release.yml, job iris). Two ways in:
 #   - called by release.yml after every green push to main, with the new image's digest
-#   - run by hand (Actions > Release deploy > Run workflow, from main) with an existing tag:
-#     the rollback is tag = sha-<previous good commit> (or a v* tag) with mode: rollback
+#   - run by hand (Actions > Release deploy > Run workflow, from main) with an existing tag,
+#     e.g. to smoke test an older tag with mode: rollback. This does not touch Iris
 #
-# Configuration comes from the GitHub environment ("production"):
+# Configuration comes from the GitHub environment ("preprod", main only, no reviewer):
 #   secrets   POSTGRES_PASSWORD, JWT_SECRET_KEY, SMOKE_PASSWORD
-# It has a required reviewer, so this job waits for approval before it starts, either way.
 on:
   workflow_call:
     inputs:
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Image tag to deploy to production (e.g. sha-<previous good commit>, v1.2.3)
+        description: Image tag to smoke test in preprod (e.g. sha-<previous good commit>, v1.2.3)
         type: string
         required: true
       mode:
@@ -42,21 +42,20 @@ env:
 
 jobs:
   deploy:
-    name: ${{ inputs.environment || 'production' }}
+    name: ${{ inputs.environment || 'preprod' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
-      name: ${{ inputs.environment || 'production' }}
-    # One deploy per environment at a time. A newer run waiting here replaces an older waiting
-    # one, so an approver always approves the latest request.
+      name: ${{ inputs.environment || 'preprod' }}
+    # One deploy per environment at a time; a newer run waits for the running one to finish.
     concurrency:
-      group: release-${{ inputs.environment || 'production' }}
+      group: release-${{ inputs.environment || 'preprod' }}
       cancel-in-progress: false
     permissions:
       contents: read
       packages: read
     env:
-      ENV_NAME: ${{ inputs.environment || 'production' }}
+      ENV_NAME: ${{ inputs.environment || 'preprod' }}
       # A digest from release.yml, or the hand-picked tag (release.sh pins it to its digest)
       IMAGE_REF: ${{ inputs.image || format('ghcr.io/iris-wamo/taskflow-api:{0}', inputs.tag) }}
       # Only a hand-run rollback skips migrations; release.yml's calls always migrate
@@ -78,7 +77,7 @@ jobs:
 
       # Same keys as .env.<env>.example; the values only exist in the environment's secrets
       # and in this runner's (git-ignored) file, never in the image.
-      - name: Write .env.production from the environment's secrets
+      - name: Write .env.preprod from the environment's secrets
         env:
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
           JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
@@ -110,8 +109,11 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Skipped when the env file was never written (a missing secret): there is no stack, and
+      # compose would only add a misleading "couldn't find env file" error.
       - name: Show logs on failure
         if: failure()
         run: |
+          [ -f ".env.$ENV_NAME" ] || exit 0
           IMAGE=unused docker compose -p "taskflow-$ENV_NAME" -f compose.release.yaml \
             --env-file ".env.$ENV_NAME" logs --no-color --tail 200 api migrate

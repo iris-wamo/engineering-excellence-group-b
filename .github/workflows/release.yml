@@ -5,17 +5,17 @@ name: Release
 # After every push to main that passed the "Session quality gate" workflow:
 #   build       one image per platform on native runners, pushed by digest only
 #   publish     one multi-arch image, tagged sha-<full commit sha>
-#   production  wait for approval (GitHub environment "production"), then run that digest on
-#               the runner (compose.release.yaml), migrate and smoke test it
+#   preprod     run that digest on a throwaway runner (compose.release.yaml, GitHub environment
+#               "preprod"), migrate a fresh database and smoke test it. No approval: the smoke
+#               test decides
 #   iris        wait for approval (GitHub environment "iris-approval"), then ask Iris to run
-#               that digest (a GitHub Deployment the Iris deploy agent picks up)
+#               that digest (a GitHub Deployment the Iris deploy agent picks up). Iris is
+#               production
 # A pushed v* git tag adds that version tag to the commit's existing image. It never rebuilds.
 #
-# Two environments: local (your machine, `make release-deploy TAG=sha-<sha>`, where a tag is
-# tried and rollback practised) and production (this job). Production here is simulated: each
-# run gets a fresh runner, so the database starts empty and nothing persists between runs.
-# Rolling production back = running release-deploy.yml by hand with the previous good tag
-# and mode: rollback.
+# Release stacks: local (your machine, `make release-deploy TAG=sha-<sha>`, where a tag is
+# tried and rollback practised) and preprod (this job). Preprod gets a fresh runner each run,
+# so its database starts empty and nothing persists between runs.
 on:
   workflow_run:
     workflows: ["Session quality gate"]
@@ -134,15 +134,15 @@ jobs:
           {
             echo "### Image"
             echo "- Tag: \`$IMAGE_REPO:$TAG\`"
-            echo "- Digest (deployed to production): \`$IMAGE_REPO@$digest\`"
+            echo "- Digest (smoke tested in preprod, then requested on Iris): \`$IMAGE_REPO@$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  production:
-    name: Deploy to production
+  preprod:
+    name: Pre-prod smoke test
     needs: publish
     uses: ./.github/workflows/release-deploy.yml
     with:
-      environment: production
+      environment: preprod
       # The digest just published, not a tag that could have moved since
       image: ${{ needs.publish.outputs.image }}
       sha: ${{ github.event.workflow_run.head_sha }}
@@ -151,7 +151,7 @@ jobs:
       contents: read
       packages: read
 
-  # Asks Iris (the self-hosted platform) to run the image that just passed production. It holds
+  # Asks Iris (the self-hosted platform) to run the image that just passed preprod. It holds
   # no secrets and deploys nothing itself: after approval it records a GitHub Deployment
   # (environment "iris"), and the deploy agent on Iris picks it up within a minute, deploys,
   # verifies through the team's vhost and reports the result back on that Deployment
@@ -159,7 +159,7 @@ jobs:
   # workflow on main, for the commit the image was built from.
   iris:
     name: Request the Iris deploy
-    needs: [publish, production]
+    needs: [publish, preprod]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: iris-approval

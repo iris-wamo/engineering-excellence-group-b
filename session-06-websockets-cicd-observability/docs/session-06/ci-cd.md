@@ -2,13 +2,13 @@
 
 ## Overview
 How a change gets from a pull request to a running release in Session 06: the PR quality gate
-that has to pass first, then one image built per commit on main, deployed by digest to
-production after approval, smoke tested, and rolled back when it misbehaves.
+that has to pass first, then one image built per commit on main, smoke tested by digest in
+preprod, deployed to production (Iris) after approval, and rolled back when it misbehaves.
 
 ## Topics Covered
 - PR quality gate and required checks
 - Workflow caching, version pinning and reproducibility
-- Tagged image build, approved production deploy and rollback
+- Tagged image build, preprod smoke test, approved production deploy and rollback
 - Migrations during release and rollback
 - Secrets and environment configuration
 - What a green pipeline does not prove
@@ -16,15 +16,17 @@ production after approval, smoke tested, and rolled back when it misbehaves.
 ## Release: build once, deploy many (#124)
 
 A green quality gate says the code passed its tests. It does not say the built image starts,
-migrates and serves real requests. The release pipeline builds one image per commit, deploys
-that same image to production after approval, smoke tests it there, and gives a fast way back.
+migrates and serves real requests. The release pipeline builds one image per commit, smoke
+tests that same image in preprod, deploys it to production (Iris) after approval, and gives a
+fast way back.
 
-There are two environments:
+There are three environments:
 
 | Environment | Where | What it is for |
 |---|---|---|
 | **local** | your machine, `make release-deploy TAG=…` | run any published tag on a persistent stack, smoke test it, practise rollback and migrations |
-| **production** | GitHub Actions, environment `production`, main only | every green commit on main, after approval |
+| **preprod** | GitHub Actions, environment `preprod`, main only, no approval | every green commit on main: a throwaway runner migrates a fresh database and smoke tests the image |
+| **production (Iris)** | the Iris machine, deployed by its agent | the commits that passed preprod, after approval in `iris-approval` |
 
 ### The pipeline
 
@@ -34,8 +36,8 @@ merge to main
        └─ release.yml (workflow_run, only when the gate passed)
             build      linux/amd64 + linux/arm64 on native runners, pushed by digest
             publish    one multi-arch image: ghcr.io/iris-wamo/taskflow-api:sha-<full sha>
-            production release-deploy.yml: waits for approval, then runs that digest,
-                       migrates and smoke tests it
+            preprod    release-deploy.yml: runs that digest on a throwaway runner,
+                       migrates a fresh database and smoke tests it (no approval)
             iris       waits for approval (iris-approval), then asks Iris to run that digest
 git tag v1.2.3 (on a commit already built from main)
   └─ release.yml: adds :v1.2.3 to that commit's existing image (no rebuild)
@@ -44,7 +46,7 @@ git tag v1.2.3 (on a commit already built from main)
 | Piece | Where |
 |---|---|
 | Image build and publish | `.github/workflows/release.yml` |
-| Production deploy, and production rollback (run by hand) | `.github/workflows/release-deploy.yml` |
+| Preprod smoke test, and an older tag smoke tested by hand | `.github/workflows/release-deploy.yml` |
 | Release stack | `compose.release.yaml` |
 | Local deploy and rollback | `scripts/release.sh`, `make release-deploy / rollback / release-status / release-down` |
 | Smoke test | `scripts/smoke_test.py` (+ `docker/release/smoke-fixture.sql`), unit tests in `tests/unit/test_smoke_test.py` |
@@ -54,33 +56,41 @@ git tag v1.2.3 (on a commit already built from main)
 commit into the image (`GIT_SHA`, `APP_VERSION`, OCI labels). `GET /version` reports it, and the
 smoke test fails if the container answering is not the build that was meant to be deployed.
 
-**Deploys are by digest.** Tags can be moved; a digest (`repo@sha256:…`) cannot. Production
-gets the digest `publish` printed, and the local stack pins whatever tag it is given to its
-digest, so local and production run exactly the same bytes for the same tag. Only
-configuration (environment variables) differs between them.
+**Deploys are by digest.** Tags can be moved; a digest (`repo@sha256:…`) cannot. Preprod and
+Iris get the digest `publish` printed, and the local stack pins whatever tag it is given to its
+digest, so every environment runs exactly the same bytes for the same tag. Only configuration
+(environment variables) differs between them.
 
-**Approval.** The `production` GitHub environment has a required reviewer, so the production job
-waits in the Actions UI until it is approved, and it only accepts deployments from protected
-branches (main). A newer run waiting for approval replaces an older waiting one, so the
-approver always approves the latest green build.
+**Preprod.** The pipeline's only test of the built image itself: PR tests run the code with
+`uv`, and Iris only checks `/version` and an anonymous `401`. Preprod runs the image on a
+throwaway runner, migrates an empty database from scratch, then runs the smoke test (below).
+The app runs in production mode there (`ENVIRONMENT=production`), as it does on Iris. Each run
+gets a fresh runner, so its database starts empty and disappears afterwards: it proves the image
+migrates a fresh database, starts and passes the smoke test, but not that a migration works on
+existing data. The `preprod` environment only accepts main and has no reviewer: the smoke test
+decides, and nobody uses preprod, so there is nothing for an approval to protect.
 
-**Production rollback.** Run *Release deploy* by hand (Actions → Release deploy → Run workflow,
-from main) with the previous good tag, e.g. `sha-<previous commit>`, and **mode: rollback**.
-That mode skips `alembic upgrade head` on an already-migrated database, like `make rollback`:
-the older image does not know the newest revision, so the upgrade would fail. It goes through
-the same approval and smoke test. Production here is simulated: each run gets a fresh runner, so
-its database starts empty and disappears afterwards. On that empty database rollback mode still
-migrates, to the old image's own head. The CI run proves the image migrates a fresh database,
-starts and passes the smoke test; it cannot show rollback against existing data.
+**Approval.** The one person-in-the-loop step is `iris-approval`, before anything reaches
+production. The Iris agent refuses a request whose run has no approval there, and that approval
+is also the control on a gap the agent cannot close yet (it cannot prove the approved run built
+the image; see the iris-platform deploy-agent README, "Residual risk").
 
-**Iris (the real deployment).** After production passes, the `iris` job waits for approval in
+**Preprod rollback mode.** Run *Release deploy* by hand (Actions → Release deploy → Run
+workflow, from main) with an older tag, e.g. `sha-<previous commit>`, and **mode: rollback**.
+That mode skips `alembic upgrade head` on an already-migrated database, like `make rollback`;
+on preprod's empty database it still migrates, to the old image's own head. It smoke tests the
+older image and does **not** touch Iris. Rolling production back happens on Iris (below).
+
+**Iris (production).** After preprod passes, the `iris` job waits for approval in
 the `iris-approval` environment, then records a GitHub Deployment (environment `iris`) holding
 the image digest. It has no secrets and no access to Iris: a deploy agent on Iris polls for that
 request, checks that it came from an approved run of `release.yml` on main for the commit the
 image was built from, then pulls the digest, migrates, starts it on the team network and checks
 `/version` through the team's address. The result appears under Code → Deployments → `iris`
 (success, failure with the reason, or error if the request was rejected). If the new release
-fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris.
+fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris. To
+roll production back by hand, the Iris admin runs `deploy-agent/iris-deploy.py rollback
+eng-exc-b` (a GitHub-side rollback request for Iris is not wired up yet).
 
 **Local, where rollback matters.** The local stack is persistent and uses the same script and
 images:
@@ -170,8 +180,8 @@ to be tested, so this path exists, but it is the exception.
 | What | Local | CI |
 |---|---|---|
 | Dev defaults (`make docker-up`, tests) | `.env` from `.env.example` | `.env` from `.env.example` |
-| Release config | `.env.local` (from `.env.local.example`) | `.env.production`, written by `release-deploy.yml` from `.env.production.example` + the environment's secrets |
-| `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `SMOKE_PASSWORD` | in `.env.local` | **secrets** of the `production` GitHub environment |
+| Release config | `.env.local` (from `.env.local.example`) | `.env.preprod`, written by `release-deploy.yml` from `.env.preprod.example` + the environment's secrets |
+| `POSTGRES_PASSWORD`, `JWT_SECRET_KEY`, `SMOKE_PASSWORD` | in `.env.local` | **secrets** of the `preprod` GitHub environment |
 | Registry login | your `docker login ghcr.io` | `GITHUB_TOKEN` (`packages: write` only in the build jobs) |
 
 Nothing secret is built into the image:

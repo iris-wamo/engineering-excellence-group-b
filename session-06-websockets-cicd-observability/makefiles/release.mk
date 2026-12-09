@@ -1,6 +1,6 @@
 # Build once, deploy many: these targets run an image that CI already built and pushed
-# (.github/workflows/release.yml) on the local release stack. Production is deployed by CI
-# only, after approval. See docs/session-06/ci-cd.md (Release).
+# (.github/workflows/release.yml) on the local release stack. Preprod runs in CI only, and
+# production (Iris) is deployed by its agent after approval. See docs/session-06/ci-cd.md.
 RELEASE_REPO ?= ghcr.io/iris-wamo/taskflow-api
 
 .PHONY: image

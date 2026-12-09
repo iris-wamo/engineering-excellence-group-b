@@ -5,9 +5,10 @@
 #
 # Two environments:
 #   local        your machine (make release-deploy / rollback): persistent, for trying a tag
-#   production   the GitHub Actions job in release-deploy.yml, after approval, on main only
+#   preprod      the GitHub Actions job in release-deploy.yml, on main only: a throwaway
+#                runner that smoke tests the image before it is requested on Iris
 #
-#   scripts/release.sh deploy <local|production> <image> [--no-migrate]   migrate, start, smoke test
+#   scripts/release.sh deploy <local|preprod> <image> [--no-migrate]   migrate, start, smoke test
 #   scripts/release.sh rollback <env> [--downgrade-to REV]   previous good digest, no upgrade
 #   scripts/release.sh status [env]
 #   scripts/release.sh down <env>                            stop the stack (volumes are kept)
@@ -29,8 +30,8 @@ log() { printf '\n==> %s\n' "$*"; }
 
 check_env() {
   case "${1:-}" in
-    local | production) ;;
-    *) die "environment must be 'local' or 'production', got '${1:-}'" ;;
+    local | preprod) ;;
+    *) die "environment must be 'local' or 'preprod', got '${1:-}'" ;;
   esac
   [ -f ".env.$1" ] || die ".env.$1 not found. Create it: cp .env.$1.example .env.$1 (then set real secrets)"
 }
@@ -111,7 +112,7 @@ deploy() {
   # Any failure from here on (a failing command under set -e, or die) exits the script;
   # the trap records it and prints how to roll back. $env is expanded now, not when the trap
   # fires: by then deploy's locals are gone and set -u would abort the handler. (check_env
-  # has limited it to local|production, so it needs no quoting.)
+  # has limited it to local|preprod, so it needs no quoting.)
   API_REPLACED=0
   MIGRATING=0
   trap "on_failure $env" EXIT
@@ -120,7 +121,7 @@ deploy() {
   local run_migrate=1
   if [ "$migrate" = "--no-migrate" ]; then
     # A rollback skips the upgrade: this image may not know the newest revision. A fresh
-    # database (CI's production runner) has no schema yet, and any image can migrate that.
+    # database (CI's preprod runner) has no schema yet, and any image can migrate that.
     local migrated
     migrated=$(db_migrated "$env")
     case "$migrated" in

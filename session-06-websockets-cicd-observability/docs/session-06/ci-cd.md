@@ -102,15 +102,18 @@ only from an approved manual run of `iris-rollback.yml` on main, created during 
 per run, for an image built from a commit on main. It then starts that image **without
 migrating** (expand, then contract applies, see below) and verifies it like any deploy.
 
-- If it passes, the agent drops the release it left from its list of good releases, so an
-  automatic rollback never picks it again.
-- If the earlier image fails its checks, the agent goes back to the newest good release, which
-  is normally the one you were leaving. The Deployment says so.
+- If it passes, the agent drops the release it left from its list of good releases, so no
+  later rollback (automatic or by hand) picks it again.
+- If the earlier image fails to start or fails its checks, the agent puts the newest good
+  release back (normally the one you were leaving, which then stays on that list) and marks the
+  Deployment failed with the reason.
 - The agent doesn't check that the tag is older than what runs now. Approve only the release you
   mean to go back to.
-- Reject any *Release* run still waiting in `iris-approval`, or it deploys over the rollback once
-  approved. Both workflows' Iris jobs share the `iris-request` concurrency group, so Iris
-  requests go one at a time, and a newer queued request replaces an older queued one.
+- Both workflows' Iris jobs share the `iris-request` concurrency group with `queue: max`: they
+  go up for approval one at a time, oldest first, and a newer one waits its turn instead of
+  cancelling one already queued (GitHub's default would cancel it). A *Release* run queued ahead
+  of the rollback is harmless (it deploys first, then the rollback); reject one that queues
+  behind the rollback, or it deploys over the rollback once approved.
 
 Only rollbacks can be requested this way; new code reaches Iris through `release.yml` after the
 quality gate. The Iris admin can also roll back on the machine itself with

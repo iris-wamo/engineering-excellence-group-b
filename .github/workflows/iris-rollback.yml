@@ -95,8 +95,10 @@ jobs:
             echo "- Built from: \`$sha\`"
             echo
             echo "Approve **iris-approval** only if this is the earlier release you mean: Iris starts it"
-            echo "without migrating and doesn't check that it is older. Reject any Release run still"
-            echo "waiting in iris-approval, or it deploys over this rollback once approved."
+            echo "without migrating and doesn't check that it is older. Iris requests (this and"
+            echo "Release's) go up for approval one at a time, oldest first: this one waits behind"
+            echo "any already queued. Reject a Release run that queues behind this rollback, or it"
+            echo "deploys over the rollback once approved."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # After approval, record the request the Iris deploy agent picks up
@@ -106,10 +108,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: iris-approval
-    # Shared with release.yml's iris job: one Iris request waits for approval at a time
+    # Shared with release.yml's iris job: Iris requests go up for approval one at a time, oldest
+    # first. queue: max keeps a newer request from cancelling one still queued.
     concurrency:
       group: iris-request
       cancel-in-progress: false
+      queue: max
     permissions:
       deployments: write
     steps:

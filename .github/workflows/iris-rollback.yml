@@ -12,8 +12,8 @@ name: Iris rollback
 # It holds no secrets and touches nothing on Iris. The deploy agent there accepts the request
 # only from an approved manual run of this workflow on main, created during the run, used once,
 # for an image built from a commit on main. It then starts that image without migrating and
-# reports the result under Code > Deployments > iris. Production rollbacks stay in
-# release-deploy.yml.
+# reports the result under Code > Deployments > iris. Iris is production; release-deploy.yml
+# only smoke tests an older tag in preprod and never touches Iris.
 on:
   workflow_dispatch:
     inputs:

@@ -27,13 +27,15 @@ make release-status
 ```
 CI: merge to main → the *Pre-prod smoke test* job runs by itself → approve *Request the Iris
 deploy* (`iris-approval`). An older tag in preprod: Actions → *Release deploy* → Run workflow
-with `tag: sha-<previous good commit>` and `mode: rollback`. Production rollback happens on
-Iris (`iris-deploy.py rollback eng-exc-b`, or automatically when a deploy fails its checks).
+with `tag: sha-<previous good commit>` and `mode: rollback`. Production rollback: Actions →
+*Iris rollback* → Run workflow with `tag: sha-<previous good commit>` → approve
+`iris-approval` (Iris also rolls back by itself when a deploy fails its checks).
 
 ## Evidence: CI (after merge)
 - **Image tags in GHCR**: `[Manual follow-up: link the package page / list the sha-<commit> tags]`
 - **Release run** (build → publish → preprod → approval → iris): `[Manual follow-up: run URL]`
 - **Preprod rollback-mode run** (Release deploy, run by hand with the previous tag): `[Manual follow-up: run URL]`
+- **Iris rollback run** (Iris rollback, run by hand with the previous tag) and its Deployment under Code → Deployments → iris: `[Manual follow-up: run URL]`
 
 ## Evidence: local release stack (2026-11-26)
 

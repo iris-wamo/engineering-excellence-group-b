@@ -28,8 +28,10 @@ make release-status
 CI: merge to main → the *Pre-prod smoke test* job runs by itself → approve *Request the Iris
 deploy* (`iris-approval`). An older tag in preprod: Actions → *Release deploy* → Run workflow
 with `tag: sha-<previous good commit>` and `mode: rollback`. Production rollback: Actions →
-*Iris rollback* → Run workflow with `tag: sha-<previous good commit>` → approve *Request the
-Iris rollback* (`iris-approval`). Iris also rolls back by itself when a deploy fails its checks.
+*Iris rollback* → Run workflow with `tag: sha-<previous good commit>` → check the summary's
+target against "Iris runs now" → clear any *Request the Iris deploy* still waiting → approve
+*Request the Iris rollback* (`iris-approval`). Iris also rolls back by itself when a deploy fails
+its checks.
 
 ## Evidence: CI (after merge)
 - **Image tags in GHCR**: `[Manual follow-up: link the package page / list the sha-<commit> tags]`

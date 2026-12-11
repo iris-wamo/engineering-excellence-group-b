@@ -28,12 +28,13 @@ env:
   IMAGE_REPO: ghcr.io/iris-wamo/taskflow-api
 
 jobs:
-  # No permissions: the package is public and nothing is written
+  # Read-only: the package is public, and the deployments read shows what Iris runs now
   resolve:
     name: Resolve the tag
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      deployments: read
     outputs:
       image: ${{ steps.resolve.outputs.image }}
       sha: ${{ steps.resolve.outputs.sha }}
@@ -93,12 +94,43 @@ jobs:
             echo "- Tag: \`$IMAGE_REPO:$TAG\`"
             echo "- Image: \`$image\`"
             echo "- Built from: \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # What Iris serves now: the newest iris Deployment whose latest status is success (a new
+      # success marks the older ones inactive, and a failed deploy leaves the serving one as is).
+      # Shown next to the target, and a rollback to the release already serving is refused.
+      - name: Compare with what Iris runs now
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.resolve.outputs.image }}
+        run: |
+          current="" current_sha=""
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=iris&per_page=30" --jq '.[].id'); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
+            if [ "$state" = success ]; then
+              current=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" --jq '.payload.image // ""')
+              current_sha=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id" --jq '.sha')
+              break
+            fi
+          done
+          if [ -z "$current" ]; then
+            echo "::warning title=Current release unknown::No successful iris Deployment found, so this can't be compared with what Iris runs."
+            running="unknown (no successful iris Deployment found)"
+          elif [ "$current" = "$IMAGE" ]; then
+            echo "::error title=Already running::Iris already runs $IMAGE (commit $current_sha). Pick an earlier tag."
+            exit 1
+          else
+            running="\`$current\` (built from \`$current_sha\`)"
+          fi
+          {
+            echo "- Iris runs now: $running"
             echo
-            echo "Approve **iris-approval** only if this is the earlier release you mean: Iris starts it"
-            echo "without migrating and doesn't check that it is older. Iris requests (this and"
-            echo "Release's) go up for approval one at a time, oldest first: this one waits behind"
-            echo "any already queued. Reject a Release run that queues behind this rollback, or it"
-            echo "deploys over the rollback once approved."
+            echo "Before approving: approve or reject any *Request the Iris deploy* run still waiting in"
+            echo "iris-approval. Iris requests go up for approval one at a time, oldest first, so this"
+            echo "rollback can wait behind it. Then approve only if the target above is the earlier"
+            echo "release you mean: Iris starts it without migrating and doesn't check that it is"
+            echo "older. Reject a Release run that queues behind this rollback, or it deploys over the"
+            echo "rollback once approved."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # After approval, record the request the Iris deploy agent picks up

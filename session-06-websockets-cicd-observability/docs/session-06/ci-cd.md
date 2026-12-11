@@ -95,8 +95,10 @@ fails its checks, Iris puts the last good release back. Secrets for Iris live on
 **Iris rollback (production).** When a release passed its checks on Iris but turns out to be
 bad, run *Iris rollback* by hand (Actions → Iris rollback → Run workflow, from main) with the
 tag to go back to (e.g. `sha-<previous good commit>` or `v1.2.3`). The `resolve` job checks the
-tag, pins it to its digest and reads the commit the image was built from (`GIT_SHA`), and shows
-both in the run summary. After approval in `iris-approval`, the `request` job records a
+tag, pins it to its digest and reads the commit the image was built from (`GIT_SHA`). It also
+reads what Iris runs now (the newest `iris` Deployment whose latest status is success), shows it
+next to the target in the run summary, and stops if they are the same release. After approval
+in `iris-approval`, the `request` job records a
 Deployment (environment `iris`) for that commit with `rollback: true`. The Iris agent accepts it
 only from an approved manual run of `iris-rollback.yml` on main, created during that run, once
 per run, for an image built from a commit on main. It then starts that image **without
@@ -107,13 +109,15 @@ migrating** (expand, then contract applies, see below) and verifies it like any 
 - If the earlier image fails to start or fails its checks, the agent puts the newest good
   release back (normally the one you were leaving, which then stays on that list) and marks the
   Deployment failed with the reason.
-- The agent doesn't check that the tag is older than what runs now. Approve only the release you
-  mean to go back to.
+- Neither `resolve` nor the agent checks that the target is *older* than what runs now, only
+  that it differs. Compare the two lines in the run summary before approving.
 - Both workflows' Iris jobs share the `iris-request` concurrency group with `queue: max`: they
   go up for approval one at a time, oldest first, and a newer one waits its turn instead of
-  cancelling one already queued (GitHub's default would cancel it). A *Release* run queued ahead
-  of the rollback is harmless (it deploys first, then the rollback); reject one that queues
-  behind the rollback, or it deploys over the rollback once approved.
+  cancelling one already queued (GitHub's default would cancel it). So **first approve or reject
+  any *Request the Iris deploy* run still waiting in `iris-approval`**: the rollback can wait
+  behind it, for as long as it stays unanswered. Approving it is harmless (it deploys first, then
+  the rollback). Reject a Release run that queues behind the rollback, or it deploys over the
+  rollback once approved.
 
 Only rollbacks can be requested this way; new code reaches Iris through `release.yml` after the
 quality gate. The Iris admin can also roll back on the machine itself with

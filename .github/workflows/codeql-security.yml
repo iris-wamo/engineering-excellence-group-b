@@ -1,0 +1,51 @@
+name: CodeQL
+
+# Security scanning with CodeQL: the Python code of every session-* directory, and the GitHub
+# Actions workflows themselves (script injection, over-broad permissions, unpinned actions).
+# Findings land in Security → Code scanning and as annotations on the PR. Not a required check.
+#
+# Runs on PRs to main, on pushes to main, and weekly, so new CodeQL queries also check code
+# that hasn't changed. Neither language needs a build (build-mode: none). The repo is public,
+# so this needs no GitHub Advanced Security licence; CodeQL "default setup" must stay off, or
+# GitHub rejects this workflow's uploads.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "33 19 * * 1"
+
+permissions: {}
+
+# PRs: one run per branch, a new push cancels the old one. main and the schedule: one per commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Upload the results to code scanning
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

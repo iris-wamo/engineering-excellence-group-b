@@ -347,8 +347,22 @@ test('malicious reason is neutralised', async () => {
   // No live markdown: links, images, code and emphasis are escaped.
   assert.doesNotMatch(reason, /(^|[^\\])[`*[\]()!#]/);
   assert.ok(reason.includes('\\[click\\]\\(https\\:'));
-  // Zero-width characters from the input are gone (only our ZWJs after @ remain).
-  assert.doesNotMatch(reason.replace(/@\u200d/g, '@'), /[\u200b-\u200f]/);
+  // Zero-width characters from the input are gone (only the ZWJs we insert remain).
+  assert.doesNotMatch(
+    reason.replace(/(@|#|GH\\-|\\:|www)\u200d/gi, '$1'),
+    /[\u200b-\u200f]/,
+  );
+});
+
+test('issue references and bare URLs are not autolinked', () => {
+  const out = nopebot.sanitizeReason('See #1, gh-2, https://evil.example and www.evil.example');
+  // GitHub autolinks these even when backslash-escaped, so each must be broken by a ZWJ.
+  assert.doesNotMatch(out, /#\d/);
+  assert.ok(out.includes('#\u200d1'));
+  assert.doesNotMatch(out, /\bgh\\?-\d/i);
+  assert.doesNotMatch(out, /https?\\?:\/\//);
+  assert.ok(out.includes('https\\:\u200d//'));
+  assert.doesNotMatch(out, /www\\?\./);
 });
 
 test('sanitizeReason caps the length', () => {

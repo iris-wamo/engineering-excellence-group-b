@@ -67,6 +67,12 @@ function sanitizeReason(raw) {
       .replace(/[\\`*_{}[\]()#+\-.!|~:]/g, '\\$&')
       // Mentions: a zero-width joiner after @ stops @user / @org/team pings.
       .replace(/@/g, '@\u200d')
+      // Autolinks, which backslashes don't stop: #123 and GH-123 would link (and cross-reference)
+      // an issue, and bare URLs would become links. A zero-width joiner breaks each pattern.
+      .replace(/#/g, '#\u200d')
+      .replace(/\b(GH)\\-/gi, '$1\\-\u200d')
+      .replace(/\b(https?|ftp)\\:\/\//gi, '$1\\:\u200d//')
+      .replace(/\bwww\\\./gi, 'www\u200d\\.')
   );
 }
 

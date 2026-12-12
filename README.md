@@ -77,6 +77,16 @@ Each session is a standalone copy of the previous one. When you fork `session-NN
 - Update `CURRENT_SESSION` in [`.github/workflows/session-quality.yml`](.github/workflows/session-quality.yml) the same way. The PR quality gate (lint, type check, migrations, tests) only runs against that session; with a stale value it keeps checking the old session, and PRs that touch only the new one skip every check and still pass green.
 - Update `CURRENT_SESSION` in [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`.github/workflows/release-deploy.yml`](.github/workflows/release-deploy.yml) the same way. The release workflow builds and deploys the image from that session's directory; with a stale value every merge keeps releasing the old session.
 
+## NopeBot
+
+[`.github/workflows/nopebot.yml`](.github/workflows/nopebot.yml) leaves a light-hearted comment on a PR when one of these workflows fails on it:
+
+- **Session quality gate** ([`session-quality.yml`](.github/workflows/session-quality.yml)) — lint, type check, migrations or tests failed.
+- **PR title** ([`pr-title.yml`](.github/workflows/pr-title.yml)) — the title is not a conventional commit such as `feat(session-06): add x`.
+- **PR description** ([`pr-body.yml`](.github/workflows/pr-body.yml)) — the description does not follow the format below.
+
+The comment names the workflow, links the failed run and commit, gives a hint for the fix, and quotes a rejection reason from [No-as-a-Service](https://naas.isalman.dev/no) (with a built-in fallback when that API is down). Each workflow gets one comment per PR, updated in place on later failures. NopeBot only comments: it is not a required check and never blocks a merge. It ignores PRs from forks and failures on commits the PR has already moved past. As a `workflow_run` workflow it only runs from `main`. The logic is in [`.github/scripts/nopebot.js`](.github/scripts/nopebot.js); run its tests with `node --test .github/scripts/`.
+
 ## Pull request description format
 
 Every PR in this repository must use the following structure. This applies to every directory/project in this repo, not just the one it's introduced in.

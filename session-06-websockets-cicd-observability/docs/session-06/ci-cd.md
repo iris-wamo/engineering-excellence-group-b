@@ -47,6 +47,7 @@ git tag v1.2.3 (on a commit already built from main)
 |---|---|
 | Image build and publish | `.github/workflows/release.yml` |
 | Preprod smoke test, and an older tag smoke tested by hand | `.github/workflows/release-deploy.yml` |
+| Production (Iris) rollback, run by hand | `.github/workflows/iris-rollback.yml` |
 | Release stack | `compose.release.yaml` |
 | Local deploy and rollback | `scripts/release.sh`, `make release-deploy / rollback / release-status / release-down` |
 | Smoke test | `scripts/smoke_test.py` (+ `docker/release/smoke-fixture.sql`), unit tests in `tests/unit/test_smoke_test.py` |
@@ -71,15 +72,16 @@ existing data. The `preprod` environment only accepts main and has no reviewer: 
 decides, and nobody uses preprod, so there is nothing for an approval to protect.
 
 **Approval.** The one person-in-the-loop step is `iris-approval`, before anything reaches
-production. The Iris agent refuses a request whose run has no approval there, and that approval
-is also the control on a gap the agent cannot close yet (it cannot prove the approved run built
-the image; see the iris-platform deploy-agent README, "Residual risk").
+production: a new release (`release.yml`) or a rollback (`iris-rollback.yml`). The Iris agent
+refuses a request whose run has no approval there, and that approval is also the control on a
+gap the agent cannot close yet (it cannot prove the approved run built the image; see the
+iris-platform deploy-agent README, "Residual risk").
 
 **Preprod rollback mode.** Run *Release deploy* by hand (Actions → Release deploy → Run
 workflow, from main) with an older tag, e.g. `sha-<previous commit>`, and **mode: rollback**.
 That mode skips `alembic upgrade head` on an already-migrated database, like `make rollback`;
 on preprod's empty database it still migrates, to the old image's own head. It smoke tests the
-older image and does **not** touch Iris. Rolling production back happens on Iris (below).
+older image and does **not** touch Iris. To roll production back, use *Iris rollback* (below).
 
 **Iris (production).** After preprod passes, the `iris` job waits for approval in
 the `iris-approval` environment, then records a GitHub Deployment (environment `iris`) holding
@@ -88,9 +90,38 @@ request, checks that it came from an approved run of `release.yml` on main for t
 image was built from, then pulls the digest, migrates, starts it on the team network and checks
 `/version` through the team's address. The result appears under Code → Deployments → `iris`
 (success, failure with the reason, or error if the request was rejected). If the new release
-fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris. To
-roll production back by hand, the Iris admin runs `deploy-agent/iris-deploy.py rollback
-eng-exc-b` (a GitHub-side rollback request for Iris is not wired up yet).
+fails its checks, Iris puts the last good release back. Secrets for Iris live only on Iris.
+
+**Iris rollback (production).** When a release passed its checks on Iris but turns out to be
+bad, run *Iris rollback* by hand (Actions → Iris rollback → Run workflow, from main) with the
+tag to go back to (e.g. `sha-<previous good commit>` or `v1.2.3`). The `resolve` job checks the
+tag, pins it to its digest and reads the commit the image was built from (`GIT_SHA`). It also
+reads what Iris runs now (the newest `iris` Deployment whose latest status is success), shows it
+next to the target in the run summary, and stops if they are the same release. After approval
+in `iris-approval`, the `request` job records a
+Deployment (environment `iris`) for that commit with `rollback: true`. The Iris agent accepts it
+only from an approved manual run of `iris-rollback.yml` on main, created during that run, once
+per run, for an image built from a commit on main. It then starts that image **without
+migrating** (expand, then contract applies, see below) and verifies it like any deploy.
+
+- If it passes, the agent drops the release it left from its list of good releases, so no
+  later rollback (automatic or by hand) picks it again.
+- If the earlier image fails to start or fails its checks, the agent puts the newest good
+  release back (normally the one you were leaving, which then stays on that list) and marks the
+  Deployment failed with the reason.
+- Neither `resolve` nor the agent checks that the target is *older* than what runs now, only
+  that it differs. Compare the two lines in the run summary before approving.
+- Both workflows' Iris jobs share the `iris-request` concurrency group with `queue: max`: they
+  go up for approval one at a time, oldest first, and a newer one waits its turn instead of
+  cancelling one already queued (GitHub's default would cancel it). So **first approve or reject
+  any *Request the Iris deploy* run still waiting in `iris-approval`**: the rollback can wait
+  behind it, for as long as it stays unanswered. Approving it is harmless (it deploys first, then
+  the rollback). Reject a Release run that queues behind the rollback, or it deploys over the
+  rollback once approved.
+
+Only rollbacks can be requested this way; new code reaches Iris through `release.yml` after the
+quality gate. The Iris admin can also roll back on the machine itself with
+`deploy-agent/iris-deploy.py rollback eng-exc-b` (previous good release, no migration).
 
 **Local, where rollback matters.** The local stack is persistent and uses the same script and
 images:

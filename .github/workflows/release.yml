@@ -163,6 +163,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: iris-approval
+    # Shared with iris-rollback.yml: Iris requests go up for approval one at a time, oldest
+    # first. queue: max keeps a newer request from cancelling one still queued (e.g. a rollback).
+    concurrency:
+      group: iris-request
+      cancel-in-progress: false
+      queue: max
     permissions:
       deployments: write
     steps:

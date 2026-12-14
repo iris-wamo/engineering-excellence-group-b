@@ -101,7 +101,8 @@ const PREFIX = `🤖 **${munna.BOT_NAME}:** `;
 
 /** A Munna comment as GitHub would return it. */
 function munnaComment({ id, workflow = WORKFLOWS.quality, line, login = ACTIONS }) {
-  return { id, user: { login }, body: munna.buildComment({ run: makeRun(workflow), line }) };
+  const body = munna.buildComment({ run: makeRun(workflow), line, laughs: '😂🤣' });
+  return { id, user: { login }, body };
 }
 
 async function runBot({
@@ -297,4 +298,34 @@ test('buildComment and lineOf round-trip, and the marker is the only HTML', () =
   assert.equal(munna.lineOf(body), munna.LINES[5]);
   assert.equal(body.match(/<!--/g).length, 1);
   assert.equal(munna.lineOf('no prefix here'), '');
+});
+
+// 10: laughing emojis at the end of every comment.
+const LAUGH_RUN = new RegExp(`^(?:${munna.LAUGHS.join('|')}){1,${munna.MAX_LAUGHS}}$`, 'u');
+
+test('every posted comment ends with 1 to 3 laughing emojis after the line', async () => {
+  for (const r of [0, 0.3, 0.6, 0.999]) {
+    const { created } = await runBot({ random: () => r });
+    const text = created[0].args.body.split('\n')[1];
+    const line = munna.lineOf(created[0].args.body);
+    assert.ok(text.startsWith(`${PREFIX}${line} `));
+    assert.match(text.slice(`${PREFIX}${line} `.length), LAUGH_RUN);
+  }
+});
+
+test('pickLaughs returns between 1 and MAX_LAUGHS laughing emojis', () => {
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const laughs = munna.pickLaughs();
+    assert.match(laughs, LAUGH_RUN);
+    seen.add(Array.from(laughs).length);
+  }
+  assert.deepEqual([...seen].sort(), [1, 2, 3]);
+});
+
+test('lineOf ignores the emojis, including after a line that ends in its own emoji', () => {
+  const run = makeRun();
+  for (const line of [munna.LINES[0], munna.LINES[1], munna.LINES.at(-1)]) {
+    assert.equal(munna.lineOf(munna.buildComment({ run, line, laughs: '🤣😹💀' })), line);
+  }
 });

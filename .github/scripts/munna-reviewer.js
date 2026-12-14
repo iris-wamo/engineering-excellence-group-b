@@ -69,6 +69,10 @@ const LINES = [
   'Koi baat nahi, retry karo. Shayad is dafa qismat saath de.',
 ];
 
+// 1 to 3 of these go at the end of every comment, picked at random.
+const LAUGHS = ['😂', '🤣', '😆', '😹', '😅', '😁', '😄', '😝', '🙈', '💀'];
+const MAX_LAUGHS = 3;
+
 /** Workflow file path without any "@ref" suffix, e.g. ".github/workflows/pr-title.yml". */
 function workflowPath(run) {
   return String(run.path || '').split('@')[0];
@@ -91,10 +95,23 @@ function botLogin(appSlug) {
   return /^[a-z0-9-]+$/.test(appSlug || '') ? `${appSlug}[bot]` : ACTIONS_LOGIN;
 }
 
-/** The line a Munna comment says, or '' if it has none. */
+/**
+ * Which of LINES a Munna comment says (ignoring the laughing emojis after it), or '' if none.
+ * The longest match wins, so a line that starts with another line is still told apart.
+ */
 function lineOf(body) {
   const at = (body || '').indexOf(PREFIX);
-  return at === -1 ? '' : body.slice(at + PREFIX.length).split('\n')[0].trim();
+  if (at === -1) return '';
+  const text = body.slice(at + PREFIX.length).split('\n')[0].trim();
+  const matches = LINES.filter((l) => text === l || text.startsWith(`${l} `));
+  return matches.reduce((a, b) => (b.length > a.length ? b : a), '');
+}
+
+/** 1 to MAX_LAUGHS random laughing emojis, e.g. "🤣😹". `random` is injectable for tests. */
+function pickLaughs(random = Math.random) {
+  const at = (r, n) => Math.floor(r * n) % n;
+  const count = 1 + at(random(), MAX_LAUGHS);
+  return Array.from({ length: count }, () => LAUGHS[at(random(), LAUGHS.length)]).join('');
 }
 
 /**
@@ -108,9 +125,9 @@ function pickLine({ used = new Set(), current = '', random = Math.random } = {})
   return pool[Math.floor(random() * pool.length) % pool.length];
 }
 
-/** The whole comment: the hidden marker, then one line. */
-function buildComment({ run, line }) {
-  return `${commentMarker(run)}\n${PREFIX}${line}`;
+/** The whole comment: the hidden marker, then one line, ending in the laughing emojis. */
+function buildComment({ run, line, laughs = '' }) {
+  return `${commentMarker(run)}\n${PREFIX}${line}${laughs ? ` ${laughs}` : ''}`;
 }
 
 function repoFullName(context) {
@@ -189,7 +206,7 @@ async function upsertComment({ github, context, core, issueNumber, run, random, 
   const existing = mine.find((c) => c.user.login === login && c.body.includes(marker));
   const used = new Set(mine.map((c) => lineOf(c.body)).filter(Boolean));
   const line = pickLine({ used, current: existing ? lineOf(existing.body) : '', random });
-  const body = buildComment({ run, line });
+  const body = buildComment({ run, line, laughs: pickLaughs(random) });
   if (existing) {
     await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
     core.info(`Munna Reviewer: updated comment ${existing.id} on PR #${issueNumber}.`);
@@ -232,13 +249,16 @@ async function munnaReviewer({
 module.exports = munnaReviewer;
 Object.assign(module.exports, {
   BOT_NAME,
+  LAUGHS,
   LINES,
+  MAX_LAUGHS,
   buildComment,
   botLogin,
   commentMarker,
   findPullRequest,
   isMunnaComment,
   lineOf,
+  pickLaughs,
   pickLine,
   rejectPullRequest,
   upsertComment,

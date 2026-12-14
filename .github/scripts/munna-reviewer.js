@@ -9,7 +9,9 @@ const BOT_NAME = 'Munna Reviewer';
 // Who posts: the Munna Reviewer GitHub App when the workflow minted its token, else the Actions
 // bot.
 const ACTIONS_LOGIN = 'github-actions[bot]';
-const PREFIX = `🤖 **${BOT_NAME}:** `;
+// Comments posted before this prefix was dropped still start with it; lineOf strips it so their
+// lines keep counting as used.
+const LEGACY_PREFIX = `🤖 **${BOT_NAME}:** `;
 
 const LINES = [
   // Short one-liners
@@ -100,9 +102,11 @@ function botLogin(appSlug) {
  * The longest match wins, so a line that starts with another line is still told apart.
  */
 function lineOf(body) {
-  const at = (body || '').indexOf(PREFIX);
-  if (at === -1) return '';
-  const text = body.slice(at + PREFIX.length).split('\n')[0].trim();
+  const lines = (body || '').split('\n');
+  const at = lines.findIndex((l) => l.startsWith('<!-- munna-reviewer:'));
+  if (at === -1 || at + 1 >= lines.length) return '';
+  let text = lines[at + 1].trim();
+  if (text.startsWith(LEGACY_PREFIX)) text = text.slice(LEGACY_PREFIX.length).trim();
   const matches = LINES.filter((l) => text === l || text.startsWith(`${l} `));
   return matches.reduce((a, b) => (b.length > a.length ? b : a), '');
 }
@@ -125,9 +129,9 @@ function pickLine({ used = new Set(), current = '', random = Math.random } = {})
   return pool[Math.floor(random() * pool.length) % pool.length];
 }
 
-/** The whole comment: the hidden marker, then one line, ending in the laughing emojis. */
+/** The whole comment: the hidden marker, then the line, ending in the laughing emojis. */
 function buildComment({ run, line, laughs = '' }) {
-  return `${commentMarker(run)}\n${PREFIX}${line}${laughs ? ` ${laughs}` : ''}`;
+  return `${commentMarker(run)}\n${line}${laughs ? ` ${laughs}` : ''}`;
 }
 
 function repoFullName(context) {
@@ -249,6 +253,7 @@ async function munnaReviewer({
 module.exports = munnaReviewer;
 Object.assign(module.exports, {
   BOT_NAME,
+  LEGACY_PREFIX,
   LAUGHS,
   LINES,
   MAX_LAUGHS,

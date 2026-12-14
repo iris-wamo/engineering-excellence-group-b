@@ -97,7 +97,7 @@ function makeContext(run) {
 }
 
 const ACTIONS = 'github-actions[bot]';
-const PREFIX = `🤖 **${munna.BOT_NAME}:** `;
+const PREFIX = ''; // the comment starts straight with the line
 
 /** A Munna comment as GitHub would return it. */
 function munnaComment({ id, workflow = WORKFLOWS.quality, line, login = ACTIONS }) {
@@ -134,7 +134,8 @@ for (const key of ['quality', 'title', 'body']) {
     const [marker, text, ...rest] = body.split('\n');
     assert.equal(marker, munna.commentMarker(run));
     assert.ok(marker.includes(WORKFLOWS[key].path));
-    assert.ok(text.startsWith(PREFIX));
+    assert.ok(text.startsWith(lineIn(body)));
+    assert.doesNotMatch(text, /Munna Reviewer|🤖/);
     assert.ok(munna.LINES.includes(lineIn(body)));
     assert.deepEqual(rest, [], 'the visible comment is exactly one line');
   });
@@ -328,4 +329,25 @@ test('lineOf ignores the emojis, including after a line that ends in its own emo
   for (const line of [munna.LINES[0], munna.LINES[1], munna.LINES.at(-1)]) {
     assert.equal(munna.lineOf(munna.buildComment({ run, line, laughs: '🤣😹💀' })), line);
   }
+});
+
+// 11: no "🤖 Munna Reviewer:" prefix, but comments that still have it are understood.
+test('the comment has no robot or name prefix, only the line and the laughs', () => {
+  const body = munna.buildComment({ run: makeRun(), line: munna.LINES[1], laughs: '🤣' });
+  assert.equal(body.split('\n')[1], `${munna.LINES[1]} 🤣`);
+});
+
+test('lines in old prefixed comments still count as used', async () => {
+  const run = makeRun();
+  const old = {
+    id: 80,
+    user: { login: ACTIONS },
+    body: [
+      munna.commentMarker(makeRun(WORKFLOWS.title)),
+      `${munna.LEGACY_PREFIX}${munna.LINES[0]} 😂`,
+    ].join('\n'),
+  };
+  assert.equal(munna.lineOf(old.body), munna.LINES[0]);
+  const { created } = await runBot({ run, github: makeGithub({ comments: [old] }) });
+  assert.notEqual(lineIn(created[0].args.body), munna.LINES[0]);
 });

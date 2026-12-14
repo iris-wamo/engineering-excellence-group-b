@@ -33,10 +33,10 @@ jobs:
     permissions:
       # Sparse checkout of .github/scripts
       contents: read
-      # Create and update the comment (PR comments go through the issues comments API)
-      issues: write
-      # Find the PR for the failed commit and check it is still open and at that commit
-      pull-requests: read
+      # Find the PR for the failed commit, check it is still open and at that commit, and create
+      # or update the comment. PR comments go through the issues comments API, but on a PR GitHub
+      # requires pull-requests: write for them (issues: write alone gets a 403).
+      pull-requests: write
     # One run at a time per (workflow, branch), so two runs for the same PR can't both create a
     # comment. Queued, not cancelled: every run still gets to update the comment.
     concurrency:

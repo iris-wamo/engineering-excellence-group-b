@@ -1,0 +1,80 @@
+name: Munna Reviewer
+
+# When "Session quality gate", "PR title" or "PR description" fails on a pull request, Munna
+# Reviewer leaves a one-line Roman Urdu comment on that PR, picked at random from the lines in
+# .github/scripts/munna-reviewer.js and never one already used on that PR (tests:
+# `node --test .github/scripts/`). One comment per (PR, workflow), marked with a hidden
+# <!-- munna-reviewer:<workflow path> -->; a later failure of the same check updates it.
+#
+# It only comments. It is not a required check and nothing depends on it, so it never blocks a
+# merge. workflow_run always runs this file from the default branch, so it never checks out or
+# runs PR code, and it ignores PRs from forks.
+#
+# Identity: with the repo variable MUNNA_CLIENT_ID and the secret MUNNA_PRIVATE_KEY (the Munna
+# Reviewer GitHub App, installed on this repo with Pull requests: write), it posts as that App.
+# Without them, or if the App token can't be made, it posts as github-actions[bot].
+on:
+  workflow_run:
+    # Workflow names (their `name:`), not file names
+    workflows: ["Session quality gate", "PR title", "PR description"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    name: Comment on the failed PR
+    # Failed pull_request runs from this repository only. The script checks this again, and also
+    # that the PR is open, not from a fork, and still at the failed commit.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Sparse checkout of .github/scripts
+      contents: read
+      # Find the PR for the failed commit, check it is still open and at that commit, and create
+      # or update the comment. PR comments go through the issues comments API, but on a PR GitHub
+      # requires pull-requests: write for them (issues: write alone gets a 403).
+      pull-requests: write
+    # One run at a time per (workflow, branch), so two runs for the same PR can't both create a
+    # comment. Queued, not cancelled: every run still gets to update the comment.
+    concurrency:
+      group: munna-reviewer-${{ github.event.workflow_run.workflow_id }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      # No `ref`: this checks out the default branch (the commit this workflow runs from), never
+      # the PR head, so no PR code is loaded.
+      - name: Check out Munna's script from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      # Only when the App is configured. A token for this repo only, with PR write only. If it
+      # fails (e.g. the App isn't installed), the comment still goes out as github-actions[bot].
+      - name: Get a Munna Reviewer App token
+        id: app-token
+        if: vars.MUNNA_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MUNNA_CLIENT_ID }}
+          private-key: ${{ secrets.MUNNA_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Post or update the Munna Reviewer comment
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          # Tells the script which account it posts as, so it edits its own comment
+          MUNNA_APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          # Event values are read from context.payload inside the script, never interpolated here.
+          script: |
+            const munnaReviewer = require('./.github/scripts/munna-reviewer.js');
+            await munnaReviewer({ github, context, core });

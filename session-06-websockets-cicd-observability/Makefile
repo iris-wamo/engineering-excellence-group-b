@@ -7,6 +7,7 @@ include makefiles/testing.mk
 include makefiles/docker.mk
 include makefiles/celery.mk
 include makefiles/events.mk
+include makefiles/incident.mk
 
 .PHONY: help
 help: ## List all available targets grouped by section
@@ -30,6 +31,8 @@ help: ## List all available targets grouped by section
 			section="Celery & Background Tasks"; \
 		elif [ "$$short_name" = "events" ]; then \
 			section="Task Events (Redis)"; \
+		elif [ "$$short_name" = "incident" ]; then \
+			section="Incident Simulation"; \
 		else \
 			section="$$short_name"; \
 		fi; \

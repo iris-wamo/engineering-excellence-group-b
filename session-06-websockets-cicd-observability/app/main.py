@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from taskflow_shared.logging import RequestIdMiddleware, configure_logging
 from taskflow_shared.observability import ObservabilityMiddleware
 
+from app.api.health import router as health_router
 from app.api.v1 import api_router
 from app.core.config import settings
 from app.core.exceptions import register_exception_handlers
@@ -36,5 +37,6 @@ app.add_middleware(ObservabilityMiddleware)
 app.add_middleware(RequestIdMiddleware)
 register_exception_handlers(app)
 app.include_router(api_router)
+app.include_router(health_router)
 app.add_route("/metrics", metrics_endpoint, include_in_schema=False)
 instrument_api(app)

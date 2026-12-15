@@ -10,8 +10,8 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from taskflow_shared.observability import configure_tracing
 
-# Scrapes, the docs and the container healthcheck would only add noise
-UNTRACED_URLS = "/metrics$,/docs,/openapi.json"
+# Scrapes, the docs and the container healthchecks would only add noise
+UNTRACED_URLS = "/metrics$,/docs,/openapi.json,/health$,/ready$"
 
 
 def instrument_api(app: FastAPI) -> None:

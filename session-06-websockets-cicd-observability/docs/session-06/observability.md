@@ -168,7 +168,14 @@ data source; there is no separate log UI and Loki is not published on the host.
 
 Labels are `service` (the Compose service), `level` and `logger`, all with few values. Every
 other field stays in the JSON line and is filtered at query time, so a request or trace id never
-becomes a label (one stream per id would overload Loki).
+becomes a label (one stream per id would overload Loki). Loki also adds a `service_name` label (a
+copy of `service`) and a `detected_level` field on each line. `detected_level` is not a stream
+label: filter it after the selector, `{service="api"} | detected_level="info"`.
+
+Log search assumes the default `LOG_FORMAT=json`. With `LOG_FORMAT=text` the lines still reach
+Loki and can be found by text (`|= "<request_id>"`), but they get no `level` or `logger` labels and no
+`| json` field filters. The text format has no `trace_id`, so neither **View trace** nor **Logs for
+this span** works for those lines.
 
 | Question | LogQL (Explore > Loki, code mode) |
 |---|---|

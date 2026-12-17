@@ -21,7 +21,7 @@ make flow-demo                 # one task assignment through the whole stack
 # Traces:  Explore > Tempo > TraceQL: {name="POST /api/v1/tasks/{task_id}/assign"}
 
 # Join logs and traces by id
-docker compose logs api --no-log-prefix | grep '"trace_id": "<trace id>"'
+docker compose logs api --no-log-prefix | grep -E '"trace_id": ?"<trace id>"'
 docker compose logs celery-worker --no-log-prefix | grep '<trace id>'
 
 # Controlled load, then watch the dashboard

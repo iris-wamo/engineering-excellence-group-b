@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from prometheus_client import Gauge
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.auth.security import decode_access_token
@@ -18,7 +19,6 @@ from app.auth.workspace_context import resolve_workspace_id
 from app.core.config import settings
 from app.core.exceptions import AppError, NotAuthenticatedError
 from app.db.session import get_sessionmaker
-from app.observability.metrics import connection_gauge
 from app.repositories.membership_repository import MembershipRepository
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.user_repository import UserRepository
@@ -31,6 +31,13 @@ AUTHENTICATION_TIMEOUT_SECONDS = 5.0
 HEARTBEAT_INTERVAL_SECONDS = 20.0
 HEARTBEAT_TIMEOUT_SECONDS = 10.0
 HEARTBEAT_TIMEOUT_CLOSE_CODE = 4408
+
+# Lives here, not in app.observability.metrics, which the Celery worker imports: a label-less
+# gauge opens its multiprocess file at import time and crashed the worker (#167).
+connection_gauge = Gauge(
+    "taskflow_websocket_connections",
+    "Number of currently open TaskFlow WebSocket connections.",
+)
 
 router = APIRouter(tags=["ws"])
 

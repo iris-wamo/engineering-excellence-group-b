@@ -2,7 +2,11 @@
 
 import json
 import logging
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -170,6 +174,31 @@ def test_worker_metrics_server_clears_stale_files_and_starts(
     assert task_observability.serve_worker_metrics("127.0.0.1", 9808) is True
     assert started == [(9808, "127.0.0.1")]
     assert list(tmp_path.glob("*.db")) == []
+
+
+def test_worker_imports_without_creating_metric_files(tmp_path: Path) -> None:
+    # A subprocess, because prometheus_client picks multiprocess mode when it is first imported.
+    # Before serve_worker_metrics runs, the folder may not exist, and any file made at import
+    # would be deleted by its stale-file cleanup: the worker must create none. Loads the task
+    # modules too (celery_app's include list), as the worker does when it starts.
+    multiproc_dir = tmp_path / "not-created-yet"
+    script = (
+        "from app.core.celery_app import celery_app\n"
+        "celery_app.loader.import_default_modules()\n"
+        "import sys\n"
+        "assert 'app.tasks.notification_tasks' in sys.modules\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parents[3],
+        env={**os.environ, "PROMETHEUS_MULTIPROC_DIR": str(multiproc_dir)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not multiproc_dir.exists()
 
 
 def test_in_process_run_gives_the_caller_back_its_request_id_and_fields() -> None:

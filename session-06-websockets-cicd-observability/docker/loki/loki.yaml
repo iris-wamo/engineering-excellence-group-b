@@ -1,0 +1,32 @@
+# Single-process Loki for local logs. Alloy pushes the app containers' stdout here; Grafana
+# queries it on port 3100. Data lives in the container (/tmp), so logs are lost when it is
+# recreated, which is fine for a local stack (same as Tempo).
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /tmp/loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /tmp/loki/chunks
+      rules_directory: /tmp/loki/rules
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+analytics:
+  reporting_enabled: false

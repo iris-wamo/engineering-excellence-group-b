@@ -204,9 +204,32 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
 
-  # Dashboards and traces. The data sources and the TaskFlow dashboard are provisioned from
-  # docker/grafana, so nothing needs setting up by hand. Anonymous viewers are allowed
-  # (localhost only) and may use Explore, which is where traces are searched.
+  # Logs: stores the app containers' stdout, pushed by alloy. Viewed in Grafana
+  # (Explore > Loki); not published on the host.
+  loki:
+    image: grafana/loki:3.5.0
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./docker/loki/loki.yaml:/etc/loki/loki.yaml:ro
+
+  # Tails the api, worker, beat and flower containers through the Docker socket and pushes
+  # their lines to loki (docker/alloy/config.alloy). The socket gives full Docker API access
+  # even read-only: acceptable for a local stack, not for a shared host.
+  alloy:
+    image: grafana/alloy:v1.10.0
+    restart: unless-stopped
+    # Its debug UI (component health, discovered targets) on alloy:12345, Compose network only.
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=0.0.0.0:12345"]
+    volumes:
+      - ./docker/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  # Dashboards, traces and logs. The data sources and the TaskFlow dashboard are provisioned
+  # from docker/grafana, so nothing needs setting up by hand. Anonymous viewers are allowed
+  # (localhost only) and may use Explore, which is where traces and logs are searched.
   grafana:
     image: grafana/grafana:12.2.1
     restart: unless-stopped
@@ -223,6 +246,7 @@ services:
     depends_on:
       - prometheus
       - tempo
+      - loki
 
 volumes:
   pgdata:

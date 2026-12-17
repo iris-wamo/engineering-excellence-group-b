@@ -8,8 +8,9 @@ went (traces), and where to look at all three. Health checks and the incident si
 
 | Signal | Where it is produced | Where to read it |
 |---|---|---|
-| Request log record | `ObservabilityMiddleware` (`taskflow_shared/observability/`), one per HTTP request | API container stdout |
-| Task log record | Celery signal handlers (`app/core/celery_app.py` → `app/observability/celery.py`), one per task run | Worker container stdout |
+| Request log record | `ObservabilityMiddleware` (`taskflow_shared/observability/`), one per HTTP request | API container stdout, shipped to Loki |
+| Task log record | Celery signal handlers (`app/core/celery_app.py` → `app/observability/celery.py`), one per task run | Worker container stdout, shipped to Loki |
+| Log search | Alloy tails the api, worker, beat and flower containers | Loki, viewed in Grafana (Explore > Loki) |
 | API metrics | Same middleware, `prometheus_client` default registry | `GET /metrics` on the API (port 8000) |
 | Worker metrics | Same signal handlers, multiprocess mode | `GET /metrics` on the worker, `127.0.0.1:9808` |
 | Traces | OpenTelemetry in the API and the worker, exported over OTLP | Tempo, viewed in Grafana (Explore > Tempo) |
@@ -151,12 +152,45 @@ events Flower asks workers to send while it is connected: if Flower is down or r
 that window are never counted. The worker's own counters do not depend on another process being up.
 Both can run side by side.
 
+## Log search (Loki)
+
+`make docker-up` also starts **Loki** and **Alloy**. Alloy reads the stdout of the `api`,
+`celery-worker`, `celery-beat` and `flower` containers through the Docker socket
+(`docker/alloy/config.alloy`) and pushes each line to Loki unchanged. The app does not know
+about it: the lines in Loki are the lines `docker compose logs` shows. Grafana has Loki as a
+data source; there is no separate log UI and Loki is not published on the host.
+
+Labels are `service` (the Compose service), `level` and `logger`, all with few values. Every
+other field stays in the JSON line and is filtered at query time, so a request or trace id never
+becomes a label (one stream per id would overload Loki).
+
+| Question | LogQL (Explore > Loki, code mode) |
+|---|---|
+| Every request record | `{service="api", logger="app.requests"}` |
+| Server errors | `{service="api", logger="app.requests"} \| json \| outcome="server_error"` |
+| Slow requests | `{service="api", logger="app.requests"} \| json \| duration_ms > 500` |
+| One request, API and worker | `{service=~".+"} \|= "<request_id>"` |
+| Failed task runs | `{service="celery-worker", logger="app.tasks"} \| json \| outcome="failed"` |
+| Warnings and errors anywhere | `{service=~".+", level=~"WARNING\|ERROR\|CRITICAL"}` |
+
+**Logs to traces and back.** On a log line with a `trace_id`, Grafana shows a **View trace**
+link that opens it in Tempo (a derived field on the Loki data source). On a span in Tempo,
+**Logs for this span** runs `{service=~".+"} |= "<trace_id>"` over the span's time ±1 minute
+(`tracesToLogsV2` on the Tempo data source). Both are set in
+`docker/grafana/provisioning/datasources/datasources.yaml`.
+
+Limits: Loki keeps its data inside the container, so logs are lost when it is recreated (as
+with Tempo). Alloy reads a container's lines from when it starts tailing it. Lines written
+before Alloy starts are not sent. Mounting the Docker socket gives Alloy full Docker API access,
+even read-only: fine for a local stack, not for a shared host. Alloy's debug UI (component
+health, discovered containers) is at `alloy:12345` on the Compose network.
+
 ## Traces
 
 `make docker-up` starts **Tempo**, which receives spans over OTLP (HTTP, port 4318). There is no
 separate tracing UI: traces are viewed and searched in Grafana, under Explore with the Tempo data
 source (search by service, span name or duration with TraceQL, or paste a `trace_id` from a log
-line).
+line, or follow **View trace** from a log line in Loki).
 
 What produces spans:
 

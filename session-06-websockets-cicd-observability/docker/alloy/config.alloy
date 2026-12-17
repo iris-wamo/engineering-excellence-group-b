@@ -1,0 +1,54 @@
+// Ships the app containers' stdout to Loki. Reads through the Docker socket, so nothing in the
+// app changes: the JSON lines that `docker compose logs` shows are the lines that land in Loki.
+
+discovery.docker "taskflow" {
+  host = "unix:///var/run/docker.sock"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=taskflow"]
+  }
+}
+
+discovery.relabel "app" {
+  targets = discovery.docker.taskflow.targets
+
+  // App services only: db/mongo/redis and the observability stack itself would be noise.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "api|celery-worker|celery-beat|flower"
+    action        = "keep"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "app" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.app.output
+  forward_to = [loki.process.json.receiver]
+}
+
+// level and logger become labels (few values each). Everything else, request_id and trace_id
+// included, stays in the line and is filtered with `| json` at query time: per-request ids as
+// labels would make one stream per request.
+loki.process "json" {
+  stage.json {
+    expressions = { level = "", logger = "" }
+  }
+
+  stage.labels {
+    values = { level = "", logger = "" }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

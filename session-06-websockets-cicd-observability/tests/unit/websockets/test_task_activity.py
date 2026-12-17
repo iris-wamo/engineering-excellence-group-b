@@ -15,13 +15,12 @@ from app.auth.security import create_access_token
 from app.db.session import get_sessionmaker
 from app.main import app
 from app.models.enums import ProjectRole
-from app.observability.metrics import connection_gauge
 from app.repositories.membership_repository import MembershipRepository
 from app.repositories.project_repository import ProjectRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.workspace_repository import WorkspaceRepository
 from app.websockets import task_activity
-from app.websockets.task_activity import connection_registry
+from app.websockets.task_activity import connection_gauge, connection_registry
 from tests.fixtures.auth import expired_token_for
 
 

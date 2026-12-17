@@ -142,6 +142,12 @@ would count only its own runs, and no single process could report the total. The
   the host's `127.0.0.1` only.
 - If the variable is not set, the worker logs a warning and serves nothing, rather than serving
   numbers that silently miss the children's work.
+- No module the worker imports may define a metric without labels. In multiprocess mode such a
+  metric opens its file as soon as it is defined: before the directory exists (the worker
+  crashes), or before the startup cleanup deletes it. That is why the API-only
+  `taskflow_websocket_connections` gauge lives in `app/websockets/task_activity.py`, not in
+  `app/observability/metrics.py` (#167). `test_worker_imports_without_creating_metric_files`
+  checks this.
 
 The API runs as one uvicorn process, so it uses the default registry. Running uvicorn with several
 workers would need the same multiprocess setup there.

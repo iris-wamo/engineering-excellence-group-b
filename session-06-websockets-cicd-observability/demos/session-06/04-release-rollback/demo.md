@@ -27,13 +27,20 @@ make release-status
 ```
 CI: merge to main → the *Pre-prod smoke test* job runs by itself → approve *Request the Iris
 deploy* (`iris-approval`). An older tag in preprod: Actions → *Release deploy* → Run workflow
-with `tag: sha-<previous good commit>` and `mode: rollback`. Production rollback happens on
-Iris (`iris-deploy.py rollback eng-exc-b`, or automatically when a deploy fails its checks).
+with `tag: sha-<previous good commit>` and `mode: rollback`. Production rollback: Actions →
+*Iris rollback* → Run workflow with `tag: sha-<previous good commit>` → check the summary's
+target against "Iris runs now" → clear any *Request the Iris deploy* still waiting → approve
+*Request the Iris rollback* (`iris-approval`). Iris also rolls back by itself when a deploy fails
+its checks.
 
 ## Evidence: CI (after merge)
 - **Image tags in GHCR**: `[Manual follow-up: link the package page / list the sha-<commit> tags]`
-- **Release run** (build → publish → preprod → approval → iris): `[Manual follow-up: run URL]`
-- **Preprod rollback-mode run** (Release deploy, run by hand with the previous tag): `[Manual follow-up: run URL]`
+- **Release run** (build → publish → preprod → approval → iris):
+  `[Manual follow-up: run URL]`
+- **Preprod rollback-mode run** (Release deploy, run by hand with the previous tag):
+  `[Manual follow-up: run URL]`
+- **Iris rollback run** (Iris rollback, run by hand with the previous tag) and its Deployment
+  under Code → Deployments → iris: `[Manual follow-up: run URL]`
 
 ## Evidence: local release stack (2026-11-26)
 
@@ -154,5 +161,6 @@ $ ls -a /app → .venv alembic alembic.ini app packages;   no .env file anywhere
 1. Should a failed deploy roll back automatically? Today it stops and prints the command, so a
    person sees the failure first. With real traffic, automatic rollback on a failed smoke test
    (and on error-rate alerts from #125) would shorten the outage.
-2. The smoke user and its project live in preprod (thrown away after each run) and on the local stack. If the smoke test ever runs on Iris, is a dedicated synthetic tenant (its own
+2. The smoke user and its project live in preprod (thrown away after each run) and on the local
+   stack. If the smoke test ever runs on Iris, is a dedicated synthetic tenant (its own
    workspace) worth adding so smoke data never shows up next to real projects?

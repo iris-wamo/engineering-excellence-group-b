@@ -82,7 +82,8 @@ make docker-test-db
   `LOG_FORMAT=text` for the plain format
 - Metrics: API at <http://localhost:8000/metrics>, worker at <http://127.0.0.1:9808/metrics>
   (see [`docs/session-06/observability.md`](docs/session-06/observability.md))
-- Grafana: <http://127.0.0.1:3000> (TaskFlow overview dashboard; traces under Explore > Tempo).
+- Grafana: <http://127.0.0.1:3000> (TaskFlow overview dashboard; traces under Explore > Tempo,
+  logs under Explore > Loki).
   Prometheus: <http://127.0.0.1:9090>
 
 The `.env.example` defaults point host commands at the Docker ports: PostgreSQL on **5433**,
@@ -109,7 +110,9 @@ Flower shows the jobs. The full trace, the failure cases and the tradeoffs are i
 | `flower` | <http://127.0.0.1:5555> | Workers, job history, retries and failures | Browser, log in with `FLOWER_BASIC_AUTH` |
 | `tempo` | (via Grafana) | Stores traces from the api and worker (OTLP on `127.0.0.1:4318`) | Grafana, Explore > Tempo |
 | `prometheus` | <http://127.0.0.1:9090> | Scrapes the api and worker metrics | Browser, or the Grafana dashboard |
-| `grafana` | <http://127.0.0.1:3000> | TaskFlow overview dashboard and trace search | Browser, no login needed |
+| `loki` | (via Grafana) | Stores the api, worker, beat and flower log lines | Grafana, Explore > Loki |
+| `alloy` | | Tails those containers through the Docker socket and pushes to Loki | `make docker-logs s=alloy` |
+| `grafana` | <http://127.0.0.1:3000> | TaskFlow overview dashboard, trace and log search | Browser, no login needed |
 
 ```bash
 make docker-up

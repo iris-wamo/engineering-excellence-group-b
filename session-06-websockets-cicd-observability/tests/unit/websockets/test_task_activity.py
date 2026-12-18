@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
@@ -13,6 +13,7 @@ from starlette.types import Message
 
 from app.auth.security import create_access_token
 from app.db.session import get_sessionmaker
+from app.events.schemas import TaskEvent, TaskEventType
 from app.main import app
 from app.models.enums import ProjectRole
 from app.repositories.membership_repository import MembershipRepository
@@ -20,8 +21,13 @@ from app.repositories.project_repository import ProjectRepository
 from app.repositories.user_repository import UserRepository
 from app.repositories.workspace_repository import WorkspaceRepository
 from app.websockets import task_activity
-from app.websockets.task_activity import connection_gauge, connection_registry
+from app.websockets.task_activity import (
+    TaskEventForwarder,
+    connection_gauge,
+    connection_registry,
+)
 from tests.fixtures.auth import expired_token_for
+from tests.fixtures.events import make_event
 
 
 @dataclass
@@ -545,3 +551,256 @@ def test_message_rate_limiter_rejects_bursts_and_recovers() -> None:
     assert not limiter.allow()
     now[0] = 10.0
     assert limiter.allow()
+
+
+def _project_member(state: AuthorizationState, user_id: int, project_id: int) -> None:
+    state.add_user(user_id, 1)
+    state.add_project(project_id, 1)
+    state.project_members.add((user_id, project_id))
+
+
+def _event_for(project_id: int, event_type: TaskEventType) -> TaskEvent:
+    return make_event(event_type, task_id=9).model_copy(update={"project_id": project_id})
+
+
+async def _assert_no_frame(probe: WebSocketProbe) -> None:
+    await asyncio.sleep(0.05)
+    assert probe.outgoing.empty()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("event_type", list(TaskEventType))
+async def test_event_reaches_its_project_subscribers_in_the_client_format(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    event_type: TaskEventType,
+) -> None:
+    _project_member(authorization_state, 50, 500)
+    probe = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(probe, 50, 500, 1)
+    event = _event_for(500, event_type)
+
+    await TaskEventForwarder().process(event)
+
+    assert await probe.next_frame() == {
+        "type": "task_event",
+        "event": {
+            "event_id": str(event.event_id),
+            "event_type": event_type.value,
+            "schema_version": 1,
+            "occurred_at": event.occurred_at.isoformat().replace("+00:00", "Z"),
+            "task_id": 9,
+            "workspace_id": 1,
+            "project_id": 500,
+            "actor_id": 2,
+            "data": event.data,
+        },
+    }
+    await probe.disconnect()
+
+
+@pytest.mark.unit
+async def test_event_does_not_reach_other_projects_or_unsubscribed_sockets(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    _project_member(authorization_state, 51, 501)
+    _project_member(authorization_state, 52, 502)
+    _project_member(authorization_state, 53, 501)
+    same_project = WebSocketProbe(workspace_id=1)
+    other_project = WebSocketProbe(workspace_id=1)
+    not_subscribed = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(same_project, 51, 501, 1)
+    await authenticate_and_subscribe(other_project, 52, 502, 1)
+    assert await not_subscribed.start() == {"type": "ready", "requires": "authenticate"}
+    assert (await not_subscribed.authenticate(create_access_token(53)))["type"] == "authenticated"
+
+    await TaskEventForwarder().process(_event_for(501, TaskEventType.status_changed))
+
+    assert (await same_project.next_frame())["type"] == "task_event"
+    await _assert_no_frame(other_project)
+    await _assert_no_frame(not_subscribed)
+    for probe in (same_project, other_project, not_subscribed):
+        await probe.disconnect()
+
+
+@pytest.mark.unit
+async def test_member_removed_after_subscribing_gets_no_event_and_is_closed(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    _project_member(authorization_state, 54, 504)
+    probe = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(probe, 54, 504, 1)
+    authorization_state.project_members.remove((54, 504))
+
+    await TaskEventForwarder().process(_event_for(504, TaskEventType.assigned))
+
+    assert await probe.next_frame() == {"close_code": 4403}
+    assert connection_registry.count == 0
+    await probe.disconnect()
+
+
+class StalledProbe(WebSocketProbe):
+    """A client whose socket never accepts a task event, like one that stopped reading."""
+
+    async def _send(self, message: Message) -> None:
+        if message["type"] == "websocket.send" and '"task_event"' in message.get("text", ""):
+            await asyncio.Event().wait()
+        await super()._send(message)
+
+
+@pytest.mark.unit
+async def test_stalled_subscriber_is_closed_without_holding_up_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+) -> None:
+    monkeypatch.setattr(task_activity, "EVENT_SEND_TIMEOUT_SECONDS", 0.05)
+    _project_member(authorization_state, 55, 505)
+    _project_member(authorization_state, 56, 505)
+    stalled = StalledProbe(workspace_id=1)
+    healthy = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(stalled, 55, 505, 1)
+    await authenticate_and_subscribe(healthy, 56, 505, 1)
+
+    await TaskEventForwarder().process(_event_for(505, TaskEventType.status_changed))
+
+    assert (await healthy.next_frame())["type"] == "task_event"
+    assert await stalled.next_frame() == {"close_code": task_activity.SLOW_CONSUMER_CLOSE_CODE}
+    assert connection_registry.count == 1
+    await stalled.disconnect()
+    await healthy.disconnect()
+
+
+class SubscribesAndWaits:
+    """Stands in for the Pub/Sub consumer: subscribed at once, then idle until stopped."""
+
+    async def run(self, stop: asyncio.Event, ready: asyncio.Event | None = None) -> None:
+        assert ready is not None
+        ready.set()
+        await stop.wait()
+
+
+@pytest.mark.unit
+async def test_subscribing_closes_project_subscribers_so_they_reload(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    _project_member(authorization_state, 57, 507)
+    _project_member(authorization_state, 58, 508)
+    subscriber = WebSocketProbe(workspace_id=1)
+    not_subscribed = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(subscriber, 57, 507, 1)
+    assert await not_subscribed.start() == {"type": "ready", "requires": "authenticate"}
+    assert (await not_subscribed.authenticate(create_access_token(58)))["type"] == "authenticated"
+    stop, ready = asyncio.Event(), asyncio.Event()
+    resync = task_activity.ResyncOnSubscribe(cast(Any, SubscribesAndWaits()))
+
+    running = asyncio.create_task(resync.run(stop, ready))
+    await asyncio.wait_for(ready.wait(), timeout=1)
+
+    assert await subscriber.next_frame() == {"close_code": task_activity.RESUBSCRIBED_CLOSE_CODE}
+    await _assert_no_frame(not_subscribed)
+    assert connection_registry.count == 1
+    stop.set()
+    await running
+    await subscriber.disconnect()
+    await not_subscribed.disconnect()
+
+
+class DroppedProbe(WebSocketProbe):
+    """A client whose connection dropped without the server noticing yet: closing it fails
+    the way uvicorn's ClientDisconnected (an OSError) does. Starlette turns that into
+    WebSocketDisconnect, which _close ignores, so the other subscribers are still closed."""
+
+    async def _send(self, message: Message) -> None:
+        if message["type"] == "websocket.close":
+            raise OSError("client disconnected")
+        await super()._send(message)
+
+
+@pytest.mark.unit
+async def test_a_socket_that_fails_to_close_does_not_stop_the_others_reloading(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    _project_member(authorization_state, 59, 509)
+    _project_member(authorization_state, 60, 509)
+    dropped = DroppedProbe(workspace_id=1)
+    healthy = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(dropped, 59, 509, 1)
+    await authenticate_and_subscribe(healthy, 60, 509, 1)
+
+    assert await connection_registry.close_subscribers(task_activity.RESUBSCRIBED_CLOSE_CODE) == 2
+
+    assert await healthy.next_frame() == {"close_code": task_activity.RESUBSCRIBED_CLOSE_CODE}
+    assert connection_registry.count == 0
+    await dropped.disconnect()
+    await healthy.disconnect()
+
+
+@pytest.mark.unit
+async def test_handler_ends_quietly_after_the_forwarder_closes_its_socket(
+    monkeypatch: pytest.MonkeyPatch,
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+) -> None:
+    # The probe never answers the close, so the handler is still running when its heartbeat
+    # comes due, and its send then hits an already-closed socket.
+    monkeypatch.setattr(task_activity, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    _project_member(authorization_state, 61, 511)
+    probe = WebSocketProbe(workspace_id=1)
+    await authenticate_and_subscribe(probe, 61, 511, 1)
+
+    await connection_registry.close_subscribers(task_activity.RESUBSCRIBED_CLOSE_CODE)
+    assert await probe.next_frame() == {"close_code": task_activity.RESUBSCRIBED_CLOSE_CODE}
+
+    assert probe.task is not None
+    await asyncio.wait_for(probe.task, timeout=1)
+    assert connection_registry.count == 0
+
+
+@pytest.mark.unit
+async def test_access_checks_for_one_event_share_a_bounded_number_of_db_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+) -> None:
+    probes = []
+    for user_id in range(70, 78):
+        _project_member(authorization_state, user_id, 520)
+        probe = WebSocketProbe(workspace_id=1)
+        await authenticate_and_subscribe(probe, user_id, 520, 1)
+        probes.append(probe)
+    running = peak = 0
+
+    async def slow_access_check(_connection: Any, _project_id: int) -> bool:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(task_activity, "_can_access_project", slow_access_check)
+
+    await TaskEventForwarder().process(_event_for(520, TaskEventType.status_changed))
+
+    assert peak == task_activity.MAX_CONCURRENT_ACCESS_CHECKS
+    for probe in probes:
+        assert (await probe.next_frame())["type"] == "task_event"
+        await probe.disconnect()
+
+
+@pytest.mark.unit
+async def test_forwarder_that_stops_on_an_unexpected_error_is_logged_at_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def crash() -> None:
+        raise ValueError("bug in the forwarder")
+
+    task = asyncio.create_task(crash())
+    with pytest.raises(ValueError):
+        await task
+    task_activity._log_forwarder_exit(task)
+
+    [record] = [r for r in caplog.records if "forwarder stopped" in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert record.exc_info is not None

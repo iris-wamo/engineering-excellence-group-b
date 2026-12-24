@@ -6,7 +6,7 @@ discovery.docker "taskflow" {
 
   filter {
     name   = "label"
-    values = ["com.docker.compose.project=taskflow"]
+    values = ["com.docker.compose.project=" + sys.env("TASKFLOW_COMPOSE_PROJECT")]
   }
 }
 

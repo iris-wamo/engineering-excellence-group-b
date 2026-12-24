@@ -221,6 +221,8 @@ services:
     restart: unless-stopped
     # Its debug UI (component health, discovered targets) on alloy:12345, Compose network only.
     command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=0.0.0.0:12345"]
+    environment:
+      TASKFLOW_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-taskflow}
     volumes:
       - ./docker/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

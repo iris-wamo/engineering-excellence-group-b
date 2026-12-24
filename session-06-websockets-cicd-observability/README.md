@@ -95,6 +95,11 @@ MongoDB on 27017 and Redis on 6379. To run without Docker, follow Steps 1–4 be
 
 ---
 
+## Live presentation console
+
+See the [showcase quick start](scripts/showcase/README.md) for the local presenter console and
+its isolated Compose stack.
+
 ## Full-stack walkthrough
 
 `make docker-up` starts every service the Session 05 flow needs. A task change goes through

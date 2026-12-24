@@ -170,8 +170,10 @@ async def preflight(api: httpx.AsyncClient, redis: Redis) -> None:
         check(False, f"Flower at {FLOWER_URL} is unreachable ({exc})")
 
 
-async def setup(api: httpx.AsyncClient, engine: AsyncEngine) -> dict[str, Any]:
-    step("Step 1: Create a manager, a developer, a project, and a task due today")
+async def setup(
+    api: httpx.AsyncClient, engine: AsyncEngine, *, due_today: bool = True
+) -> dict[str, Any]:
+    step("Step 1: Create a manager, a developer, a project, and a task")
     suffix = uuid.uuid4().hex[:8]
     users: dict[str, dict[str, Any]] = {}
     for key, name in (("manager", "Maya Manager"), ("developer", "Dev Dana")):
@@ -213,14 +215,14 @@ async def setup(api: httpx.AsyncClient, engine: AsyncEngine) -> dict[str, Any]:
         project_id = project.id
 
     # The reminder sweep compares due dates with the UTC calendar day
-    today = datetime.now(UTC).date()
+    due_date = datetime.now(UTC).date().isoformat() if due_today else None
     created = await api.post(
         "/api/v1/tasks",
         headers=users["manager"]["headers"],
         json={
             "title": f"Ship the flow demo {suffix}",
             "project_id": project_id,
-            "due_date": today.isoformat(),
+            "due_date": due_date,
         },
     )
     created.raise_for_status()
@@ -228,7 +230,7 @@ async def setup(api: httpx.AsyncClient, engine: AsyncEngine) -> dict[str, Any]:
 
     print(
         f"  • manager={users['manager']['id']} developer={users['developer']['id']} "
-        f"project={project_id} task={task_id} (due {today})"
+        f"project={project_id} task={task_id} (due {due_date or '—'})"
     )
     return {"users": users, "project_id": project_id, "task_id": task_id}
 

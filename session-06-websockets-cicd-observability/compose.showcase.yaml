@@ -1,0 +1,23 @@
+# Use with compose.yaml and a separate project name for the live showcase.
+services:
+  db:
+    ports: ["127.0.0.1:5433:5432"]
+  mongo:
+    ports: !reset []
+  redis:
+    ports: !override ["127.0.0.1:16379:6379"]
+  api:
+    build:
+      args:
+        GIT_SHA: ${SHOWCASE_GIT_SHA:?Set SHOWCASE_GIT_SHA to the current git revision}
+    ports: !override ["127.0.0.1:18000:8000"]
+  flower:
+    ports: !override ["127.0.0.1:15555:5555"]
+  grafana:
+    ports: !override ["127.0.0.1:13000:3000"]
+  celery-worker:
+    ports: !reset []
+  tempo:
+    ports: !reset []
+  prometheus:
+    ports: !reset []

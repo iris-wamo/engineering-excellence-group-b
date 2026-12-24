@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TaskFlow · Live demos</title>
+  <link rel="stylesheet" href="/assets/showcase.css">
+  <script type="module" src="/assets/showcase.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="wordmark" href="#database">TaskFlow</a>
+    <nav aria-label="Demos">
+      <a href="#database">Database</a>
+      <a href="#queries">Queries</a>
+      <a href="#jobs">Jobs</a>
+      <a href="#websockets">WebSockets</a>
+      <a href="#traces">Traces</a>
+      <a href="#load">Load</a>
+      <a href="#releases">Releases</a>
+    </nav>
+  </header>
+  <main>
+    <div class="intro">
+      <div>
+        <p id="session" class="eyebrow">Session 03</p>
+        <h1 id="title">Database indexing</h1>
+        <p id="description">Compare the same query across 50,000 tasks, before and after indexing, to see how PostgreSQL reduces query execution time.</p>
+      </div>
+      <button id="run" type="button">Run comparison</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="results" aria-label="Demo results"></section>
+  </main>
+</body>
+</html>

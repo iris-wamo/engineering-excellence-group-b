@@ -118,7 +118,10 @@ async def websocket_database() -> AsyncGenerator[MockSessionFactory, None]:
     mock_sessionmaker = MockSessionFactory()
 
     app.dependency_overrides[get_sessionmaker] = lambda: mock_sessionmaker
+    # As if the app's forwarder were subscribed, so a subscribe is confirmed at once.
+    connection_registry.forwarding = True
     yield mock_sessionmaker
+    connection_registry.forwarding = False
     app.dependency_overrides.pop(get_sessionmaker, None)
 
 
@@ -704,6 +707,69 @@ async def test_subscribing_closes_project_subscribers_so_they_reload(
     await running
     await subscriber.disconnect()
     await not_subscribed.disconnect()
+
+
+class SubscribesLater:
+    """Stands in for the Pub/Sub consumer when Redis is slow: subscribed only when told."""
+
+    def __init__(self) -> None:
+        self.go = asyncio.Event()
+
+    async def run(self, stop: asyncio.Event, ready: asyncio.Event | None = None) -> None:
+        assert ready is not None
+        await self.go.wait()
+        ready.set()
+        await stop.wait()
+
+
+@pytest.mark.unit
+async def test_subscribe_waits_for_a_slow_forwarder_instead_of_being_closed(
+    websocket_database: MockSessionFactory, authorization_state: AuthorizationState
+) -> None:
+    _project_member(authorization_state, 61, 511)
+    connection_registry.forwarding = False
+    consumer = SubscribesLater()
+    stop, ready = asyncio.Event(), asyncio.Event()
+    running = asyncio.create_task(
+        task_activity.ResyncOnSubscribe(cast(Any, consumer)).run(stop, ready)
+    )
+    probe = WebSocketProbe(workspace_id=1)
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    assert (await probe.authenticate(create_access_token(61)))["type"] == "authenticated"
+    await probe.send_json({"type": "subscribe", "project_id": 511})
+    await _assert_no_frame(probe)
+
+    consumer.go.set()
+    await asyncio.wait_for(ready.wait(), timeout=1)
+
+    assert await probe.next_frame() == {"type": "subscribed", "project_id": 511}
+    await _assert_no_frame(probe)
+    stop.set()
+    await running
+    assert not connection_registry.forwarding
+    await probe.disconnect()
+
+
+@pytest.mark.unit
+async def test_subscribe_asks_the_client_to_retry_when_events_stay_unavailable(
+    websocket_database: MockSessionFactory,
+    authorization_state: AuthorizationState,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _project_member(authorization_state, 62, 512)
+    connection_registry.forwarding = False
+    monkeypatch.setattr(task_activity, "SUBSCRIBE_WAIT_SECONDS", 0.1)
+    probe = WebSocketProbe(workspace_id=1)
+    assert await probe.start() == {"type": "ready", "requires": "authenticate"}
+    assert (await probe.authenticate(create_access_token(62)))["type"] == "authenticated"
+
+    await probe.send_json({"type": "subscribe", "project_id": 512})
+
+    assert await probe.next_frame() == {
+        "close_code": task_activity.FORWARDER_UNAVAILABLE_CLOSE_CODE
+    }
+    await probe.disconnect()
+    assert connection_registry.count == 0
 
 
 class DroppedProbe(WebSocketProbe):

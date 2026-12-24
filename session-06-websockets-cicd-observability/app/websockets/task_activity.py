@@ -43,6 +43,10 @@ EVENT_SEND_TIMEOUT_SECONDS = 2.0
 SLOW_CONSUMER_CLOSE_CODE = 1013
 # "Service restart": sent when the forwarder (re)subscribes, as events may have been missed.
 RESUBSCRIBED_CLOSE_CODE = 1012
+# A subscribe waits this long for the forwarder to be listening to Redis, then the client is
+# told to try again later (1013), so it never holds a subscription that gets no events.
+SUBSCRIBE_WAIT_SECONDS = 10.0
+FORWARDER_UNAVAILABLE_CLOSE_CODE = 1013
 # Each access check holds a database session. Kept below the pool's 5 connections, so a busy
 # project's events can't take every session from the process's REST requests.
 MAX_CONCURRENT_ACCESS_CHECKS = 4
@@ -93,6 +97,8 @@ class MessageRateLimiter:
 class WebSocketConnectionRegistry:
     def __init__(self) -> None:
         self._connections: dict[int, WebSocketConnection] = {}
+        # True while this process's forwarder is subscribed to task events.
+        self.forwarding = False
 
     def add(
         self, websocket: WebSocket, sessionmaker: async_sessionmaker[AsyncSession]
@@ -121,6 +127,16 @@ class WebSocketConnectionRegistry:
             self.remove(connection.websocket)
             await _close(connection.websocket, code)
         return len(subscribers)
+
+    async def wait_until_forwarding(self, timeout: float) -> bool:
+        # A flag and a short poll, not an asyncio.Event: this registry is module-level and
+        # outlives any one event loop (each test runs its own).
+        deadline = time.monotonic() + timeout
+        while not self.forwarding:
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
 
     async def authorize_event(self, websocket: WebSocket, project_id: int) -> bool:
         """Revalidate a subscriber immediately before a future event send."""
@@ -195,11 +211,13 @@ class TaskEventForwarder:
 
 class ResyncOnSubscribe:
     """Runs the forwarder's Pub/Sub consumer. Each time it is subscribed, it closes this
-    process's subscribed sockets with 1012.
+    process's subscribed sockets with 1012, then lets new subscriptions through.
 
     run_until_stopped subscribes again after a Redis error. Events published in between were
     missed, and a client that stayed connected would never know, so it is made to reconnect
-    and reload over REST. On a normal start nobody is subscribed yet and nothing is closed.
+    and reload over REST. A subscribe waits while the forwarder isn't listening (see
+    _handle_message), so on a normal start, even a slow one, nobody is subscribed yet and
+    nothing is closed.
     """
 
     def __init__(
@@ -217,12 +235,14 @@ class ResyncOnSubscribe:
             await self.consumer.run(stop, subscribed)
         finally:
             resync.cancel()
+            self.registry.forwarding = False
 
     async def _close_subscribers_once(
         self, subscribed: asyncio.Event, ready: asyncio.Event | None
     ) -> None:
         await subscribed.wait()
         closed = await self.registry.close_subscribers(RESUBSCRIBED_CLOSE_CODE)
+        self.registry.forwarding = True
         if closed:
             logger.warning("Subscribed to task events again; closed %s sockets to reload", closed)
         if ready is not None:
@@ -453,7 +473,8 @@ async def _handle_message(
     websocket: WebSocket,
     connection: WebSocketConnection,
     message: dict[str, Any],
-) -> None:
+) -> bool:
+    """Returns False when it closed the socket."""
     message_type = message.get("type")
     if message_type == "subscribe":
         project_id = message.get("project_id")
@@ -461,19 +482,29 @@ async def _handle_message(
             await _send_error(
                 websocket, "INVALID_MESSAGE", "project_id must be a positive integer."
             )
-            return
+            return True
         if not await _can_access_project(connection, project_id):
             await _send_error(
                 websocket,
                 "PROJECT_FORBIDDEN",
                 "You are not authorized to subscribe to this project.",
             )
-            return
+            return True
+        # Confirm only once events will flow: the client reloads after this reply, so nothing
+        # it reloads can be missed, and the forwarder's 1012 on subscribing can't hit it.
+        if not await connection_registry.wait_until_forwarding(SUBSCRIBE_WAIT_SECONDS):
+            logger.warning(
+                "Task events unavailable for %ss; asked a subscriber to retry",
+                SUBSCRIBE_WAIT_SECONDS,
+            )
+            await _close(websocket, FORWARDER_UNAVAILABLE_CLOSE_CODE)
+            return False
         connection.project_id = project_id
         await websocket.send_json({"type": "subscribed", "project_id": project_id})
-        return
+        return True
 
     await _send_error(websocket, "INVALID_MESSAGE", "Unknown message type.")
+    return True
 
 
 async def _serve_connection(
@@ -523,7 +554,8 @@ async def _serve_connection(
             last_heartbeat = time.monotonic()
             continue
 
-        await _handle_message(websocket, connection, message)
+        if not await _handle_message(websocket, connection, message):
+            return
 
 
 @router.websocket("/ws/task-activity")

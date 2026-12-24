@@ -59,7 +59,8 @@ project arrives as:
    nothing, so replays and duplicates are harmless.
 3. On any disconnect, reconnect with backoff, subscribe, and reload over REST. Events sent while
    disconnected are not replayed. The server closes with `1012` when the client may have missed
-   events (see below) and with `1013` when it was too slow; both mean "reconnect and reload".
+   events (see below) and with `1013` when it was too slow or events are unavailable; both mean
+   "reconnect and reload".
 4. Answer every `heartbeat` with its `pong`, or the server closes the socket with `4408`.
 
 ## Fan-out across API processes
@@ -82,8 +83,13 @@ each process runs `forward_task_events()` (`app/websockets/task_activity.py`, st
 `run_until_stopped` subscribes again after a Redis error, every 2 seconds until Redis is back.
 Events published in between never reach this process, and a client that stayed connected would
 not know. So each time the forwarder is subscribed (`ResyncOnSubscribe`), it closes this process's
-subscribed sockets with `1012`, and those clients reconnect and reload. On a normal start nobody
-is subscribed yet, so nothing is closed.
+subscribed sockets with `1012`, and those clients reconnect and reload.
+
+While the forwarder is not subscribed (the API is starting, or Redis is slow or down), a
+`subscribe` is held open: the server sends `subscribed` only once the forwarder is listening,
+so the client's reload after it can't miss anything, and the forwarder's `1012` never hits a
+client that has just subscribed. So a slow start closes nobody. If events are still unavailable
+after 10 seconds, the client is closed with `1013` and retries with its backoff.
 
 The forwarder's Redis client PINGs every 30 seconds (`health_check_interval`). A connection that
 died without a reset (a NAT or load balancer idle timeout) then fails once the OS gives up on it,

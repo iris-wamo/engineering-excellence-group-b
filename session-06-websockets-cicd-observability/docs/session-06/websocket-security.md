@@ -59,7 +59,9 @@ client requests a project subscription with:
 {"type":"subscribe","project_id":123}
 ```
 
-An accepted request is acknowledged with `{"type":"subscribed","project_id":123}`.
+An accepted request is acknowledged with `{"type":"subscribed","project_id":123}`, sent only
+once the server is receiving task events; if it can't within 10 seconds, the socket is closed
+with `1013`.
 Clients must answer each server `heartbeat` frame with a `pong` containing the same nonce:
 
 ```json
@@ -80,7 +82,11 @@ connection in any rolling 10-second window. Rate-limit violations return a `RATE
 error frame. Other error codes include `AUTHENTICATION_REQUIRED` and `PROJECT_FORBIDDEN`.
 Close code `4400` indicates an invalid workspace selection; `4401` indicates authentication
 failure; `4403` indicates a workspace or project access failure after upgrade; `4408`
-indicates heartbeat timeout; and `1011` indicates an unexpected server error.
+indicates heartbeat timeout; `1013` ("try again later") indicates a subscriber that did not
+take a task event within 2 seconds, or a subscribe made while task events stayed unavailable for
+10 seconds; `1012` asks the client to reconnect and reload, because the server's event
+subscription restarted or the server is shutting down (see
+[realtime-events.md](realtime-events.md)); and `1011` indicates an unexpected server error.
 
 ## Authorization and lifecycle
 
@@ -94,9 +100,8 @@ of one `AsyncSession` by the receive loop and an event sender. A failed recheck 
 socket with code `4403`; periodic heartbeat checks also remove revoked subscribers even
 when no events are flowing.
 
-This change provides the authorization gate and connection lifecycle only. It does not
-connect Redis or deliver task events; Redis fan-out and event delivery remain out of scope
-for this issue. Open sockets are tracked in-process and reflected by the
+Task events are delivered through this gate by the Redis fan-out described in
+[realtime-events.md](realtime-events.md) (#121). Open sockets are tracked in-process and reflected by the
 `taskflow_websocket_connections` Prometheus gauge, exported by the API's `/metrics`
 endpoint. A disconnect, auth rejection, stale heartbeat, or revoked subscription removes
 that socket from the registry.

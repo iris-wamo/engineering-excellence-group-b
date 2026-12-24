@@ -1,147 +1,179 @@
 # Demo 02 — Real-time Task Updates
 
 ## Loom Video
-- **Loom Video Status**: **MANUAL FOLLOW-UP REQUIRED** (No Loom recording exists in the repository. A video link was not invented; record a 2–3 minute walkthrough and paste the URL here).
-- **Loom Link**: `[Manual Follow-up: Insert Loom recording URL here once recorded]`
-- **Recording Instructions**: Record a 2–3 minute walkthrough demonstrating:
-  1. The task summary endpoint returning the 4 required pieces of data.
-  2. Executing `uv run python scripts/demo_async_vs_blocking.py` to highlight the side-by-side concurrency timing table (2.43x speedup vs thread pool; ~7.5x vs loop starvation).
-  3. The simulated timeout case triggering an HTTP 504 Gateway Timeout with the standard ADR-001 error response envelope.
-
----
+Paste Loom link here.
 
 ## Objective
-Demonstrate the concrete engineering impact of asynchronous programming in FastAPI:
-1. Show how non-blocking I/O multiplexing (`asyncio.sleep`) allows multiple concurrent requests to overlap on a single thread.
-2. Demonstrate how synchronous blocking operations (`time.sleep`) offloaded to a bounded thread pool (`max_workers=4`) process in batches, and how accidental synchronous blocking directly inside `async def` starves the event loop (tested in `test_sync_call_inside_async_starves_event_loop`).
-3. Verify that external call timeouts prevent hung dependencies from starving application resources by returning a standard HTTP 504 error response envelope.
-
----
+Show a task change travelling API → Postgres → Redis → every subscribed WebSocket client, only
+to clients authorized for that project, and show how a client that misses events (closed, API
+restart, Redis outage) gets back to the database's state by reloading over REST.
 
 ## Scenario
-A project dashboard calls a `GET /api/v1/tasks/summary` endpoint to display task metrics (status breakdown, overdue count, assigned count) combined with health telemetry from a simulated external metrics microservice. We compare how the API behaves when multiple team members load their dashboards simultaneously under non-blocking async vs synchronous blocking execution.
-
----
+Two teammates watch project 2 while its owner moves a task and reassigns it. A member of another
+project must see nothing. Then things fail one at a time: a client closes, the API restarts,
+Redis stops. Each time the question is what was lost, what was delayed, and how the client
+recovers.
 
 ## Commands / Steps Used
-
 ```bash
-# 1. Run integration tests (normal summary, blocking summary, timeouts, workspace isolation, concurrency)
-uv run pytest tests/integration/api/test_task_summary_api.py -v
+make docker-up
+make seed   # resets the database to the demo data (seed 42); users log in with password123
 
-# 2. Run unit tests for Pydantic schemas
-uv run pytest tests/unit/schemas/test_task_summary_schema.py -v
+# Three terminals: two watchers of project 2, one of project 5
+uv run python -m scripts.ws_client --email dakota.davis2@example.com --password password123 --project-id 2
+uv run python -m scripts.ws_client --email morgan.moore4@example.com --password password123 --project-id 2
+uv run python -m scripts.ws_client --email quinn.jones3@example.com --password password123 --project-id 5
 
-# 3. Execute the automated benchmark and demonstration script
-uv run python scripts/demo_async_vs_blocking.py --concurrency 10 --delay 0.2 --timeout 1.0
+# As Dakota (owner of project 2): create a task assigned to herself, move it, reassign it
+TOKEN=$(curl -s -X POST localhost:8000/api/v1/auth/login -H 'content-type: application/json' \
+  -d '{"email":"dakota.davis2@example.com","password":"password123"}' | jq -r .access_token)
+H=(-H "Authorization: Bearer $TOKEN" -H "X-Workspace-ID: 1" -H 'content-type: application/json')
+TID=$(curl -s "${H[@]}" -X POST localhost:8000/api/v1/tasks \
+  -d '{"title":"Realtime demo task","project_id":2,"assignee_id":2}' | jq .id)
+curl -s "${H[@]}" -X PATCH localhost:8000/api/v1/tasks/$TID/status -d '{"status":"in_progress"}'
+curl -s "${H[@]}" -X POST localhost:8000/api/v1/tasks/$TID/assign -d '{"assignee_id":4}'
 
-# 4. Direct curl test — Normal async summary
-curl -s -X GET "http://localhost:8000/api/v1/tasks/summary?external_delay=0.2&external_timeout=1.0" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -H "X-Workspace-ID: 1" | jq .
+# Failures, one at a time, while changing the task's status
+#   1. stop Dakota's client (Ctrl+C), make changes, start it again
+#   2. docker compose restart api
+#   3. docker compose stop redis; make changes; docker compose start redis
+#   4. docker compose pause redis; make a change; docker compose unpause redis; make a change
 
-# 5. Direct curl test — External timeout trigger
-curl -s -X GET "http://localhost:8000/api/v1/tasks/summary?external_delay=1.5&external_timeout=0.5" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -H "X-Workspace-ID: 1" | jq .
+# State in the database, to compare with a client's reload line
+docker compose exec db psql -U taskflow -d taskflow -c \
+  "select status, count(*) from task where project_id = 2 group by status"
+
+# Latency against the target
+make realtime-latency EMAIL=dakota.davis2@example.com PASSWORD=password123 PROJECT=2
 ```
-
----
 
 ## Expected Behavior
-1. **Async Endpoint (`/tasks/summary`)**:
-   Under 10 concurrent requests with 0.2s external delay, all requests should overlap on the asyncio event loop and complete in $\approx 0.2\text{s} - 0.3\text{s}$ total.
-2. **Blocking Endpoint (`/tasks/summary/blocking`)**:
-   Under 10 concurrent requests with 0.2s external delay, the blocking external call is offloaded to a bounded `ThreadPoolExecutor(max_workers=4)`. Because the pool is limited to 4 workers, requests process in batches ($4 + 4 + 2$), completing in $\approx 3 \times 0.2\text{s} \approx 0.65\text{s}$ total. (By contrast, un-offloaded synchronous calls directly inside `async def` starve the event loop thread, serializing to $\approx 10 \times 0.2\text{s} = 2.0\text{s}$, as demonstrated in `test_sync_call_inside_async_starves_event_loop`).
-3. **Timeout Case**:
-   When external delay exceeds the timeout threshold (e.g. 1.2s delay vs 0.5s timeout), the API should abort at the 0.5s deadline and return HTTP 504 with code `EXTERNAL_SERVICE_TIMEOUT`.
-
----
+- Both project 2 watchers print the same events in the same order; the project 5 watcher prints
+  nothing.
+- A client's `reloaded over REST` line after any reconnect matches the database's counts.
+- API restart and Redis outage close the sockets with `1012`; clients reconnect and reload.
+- p95 change-to-arrival ≤ 250 ms with no lost events.
 
 ## Actual Findings
+Run on the local Docker stack on 2026-12-18.
 
-Execution of `scripts/demo_async_vs_blocking.py`:
+**Two clients, one status change and one assignment.** Dakota's and Morgan's clients printed the
+same three events: `task.assigned` (the task was created assigned to Dakota),
+`task.status_changed`, then `task.assigned` to Morgan. Quinn's client on project 5 printed only
+its initial reload line.
 
-```
-===========================================================================
- SIDE-BY-SIDE PERFORMANCE COMPARISON SUMMARY
-===========================================================================
-Endpoint                           | Requests | Total Time   | Avg Latency
------------------------------------+----------+--------------+-------------
-GET /api/v1/tasks/summary (Async)  | 10       |     0.268s  |     0.255s
-GET /tasks/summary/blocking (Sync) | 10       |     0.653s  |     0.403s
----------------------------------------------------------------------------
-Concurrency Speedup: 2.43x faster with non-blocking async!
-```
+**Client closed during updates.** With Dakota's client stopped, the task was reassigned and moved
+to `review`, then `done`. Morgan's client printed all three live. Dakota's client, started again,
+did not get them (no replay); its reload line matched the database exactly.
 
----
+**API restarted during updates** (status toggled every 0.5 s). Both clients got the changes up to
+the restart, then a `1012` close from uvicorn's shutdown. The 6 REST calls made during the ~3 s
+restart got no response. The clients retried after 1, 2 and 4 s, so the 4 changes made after the
+API was back but before they reconnected were not delivered live. Their reload line showed the
+task in its final state, matching the database.
+
+**Redis stopped during updates.** Both changes made while Redis was down returned 200 and were
+committed; their events were logged as `Could not publish task events …`. The forwarder logged
+`Consumer stopped on a Redis error; restarting in 2.0s`. When Redis came back it logged
+`Subscribed to task events again; closed 3 sockets to reload`. All three clients reconnected
+within a second, reloaded (task in `review`, as in the database), and then got the next change
+live.
+
+**Redis paused for 5 seconds.** The change made while paused returned 200; its publish failed
+(`Could not publish task events …`). Morgan's client got nothing for it and was not closed: the
+forwarder's connection survived the pause, so there was no `1012`. The next change after
+`unpause` arrived live as `done -> review`, which is how the client learned the task had been
+`done` in between.
+
+**Latency.** p95 20.8 ms, all 200 events received (target p95 ≤ 250 ms: met). Repeat run p95
+13.6 ms. With 10 clients: p95 24.4 ms, 1000/1000 received.
 
 ## Evidence
+Client output, two clients on project 2 and one on project 5:
 
-### 1. Successful Task Summary Response (HTTP 200 OK)
-All four required pieces of data returned:
-```json
-{
-  "workspace_id": 1,
-  "counts_by_status": {
-    "todo": 4,
-    "in_progress": 8,
-    "review": 0,
-    "done": 0
-  },
-  "overdue_count": 4,
-  "assigned_count": 12,
-  "total_count": 12,
-  "external_service": {
-    "service": "workload_service",
-    "status": "healthy",
-    "latency_ms": 201.1,
-    "mode": "async"
-  }
-}
+```
+== Dakota (project 2)
+subscribed; reloaded over REST: 39 tasks (done 12, in_progress 16, todo 11)
+09:31:53 task 204 task.assigned assignee None -> 2 (by user 2)
+09:31:53 task 204 task.status_changed todo -> in_progress (by user 2)
+09:31:53 task 204 task.assigned assignee 2 -> 4 (by user 2)
+== Morgan (project 2)
+subscribed; reloaded over REST: 39 tasks (done 12, in_progress 16, todo 11)
+09:31:53 task 204 task.assigned assignee None -> 2 (by user 2)
+09:31:53 task 204 task.status_changed todo -> in_progress (by user 2)
+09:31:53 task 204 task.assigned assignee 2 -> 4 (by user 2)
+== Quinn (project 5)
+subscribed; reloaded over REST: 37 tasks (done 16, in_progress 7, todo 14)
 ```
 
-### 2. External Call Timeout Error Response (HTTP 504 Gateway Timeout)
-Enforced in 0.520s against a 1.2s delay:
-```json
-{
-  "error": {
-    "code": "EXTERNAL_SERVICE_TIMEOUT",
-    "message": "External service timed out",
-    "details": [
-      {
-        "field": "external_call",
-        "message": "Call exceeded the configured timeout of 0.5s"
-      }
-    ]
-  }
-}
+Client closed, three changes made, client started again:
+
+```
+== Dakota after reconnect
+subscribed; reloaded over REST: 40 tasks (done 13, in_progress 16, todo 11)
+== database, project 2
+todo|11
+in_progress|16
+done|13
+task 204: done, assignee 2
 ```
 
-### 3. Automated Test Suite Output
+API restart:
+
 ```
-tests/integration/api/test_task_summary_api.py::test_async_task_summary_success_with_all_four_pieces_of_data PASSED
-tests/integration/api/test_task_summary_api.py::test_blocking_task_summary_success_matches_structure PASSED
-tests/integration/api/test_task_summary_api.py::test_async_summary_external_call_timeout_returns_504 PASSED
-tests/integration/api/test_task_summary_api.py::test_blocking_summary_external_call_timeout_returns_504 PASSED
-tests/integration/api/test_task_summary_api.py::test_summary_workspace_isolation PASSED
-tests/integration/api/test_task_summary_api.py::test_summary_empty_workspace_returns_zero_counts PASSED
-tests/integration/api/test_task_summary_api.py::test_async_summary_concurrency_non_blocking_behavior PASSED
-tests/integration/api/test_task_summary_api.py::test_task_summary_due_date_boundary_conditions PASSED
-tests/integration/api/test_task_summary_api.py::test_task_summary_query_parameter_validation PASSED
-============================== 9 passed in 1.04s ===============================
+09:39:29 task 204 task.status_changed done -> review (by user 2)
+disconnected (ConnectionClosedError(Close(code=1012, reason=''), …)); reconnecting in 1s
+disconnected (ReadError('')); reconnecting in 2s
+disconnected (ReadError('')); reconnecting in 4s
+subscribed; reloaded over REST: 40 tasks (done 13, in_progress 16, todo 11)
 ```
 
----
+Redis stopped and started (client, then API log):
+
+```
+09:41:36 task 204 task.status_changed done -> review (by user 2)
+disconnected (ConnectionClosedError(Close(code=1012, reason=''), …)); reconnecting in 1s
+subscribed; reloaded over REST: 40 tasks (done 12, in_progress 16, review 1, todo 11)
+09:41:42 task 204 task.status_changed review -> done (by user 2)
+
+"message": "Consumer stopped on a Redis error; restarting in 2.0s"
+"message": "Could not publish task events task.status_changed:b686b359-…"
+"message": "Could not publish task events task.status_changed:9bd5307e-…"
+"message": "[pubsub] Subscribed to channel taskflow:task-events"
+"message": "Subscribed to task events again; closed 3 sockets to reload"
+```
+
+Redis paused (the changes in local time, then Morgan's client in UTC, then the API log):
+
+```
+15:02:25 -> review 200
+15:02:25 pause redis
+15:02:27 -> done 200
+15:02:30 unpause redis
+15:02:33 -> review 200
+
+subscribed; reloaded over REST: 44 tasks (done 13, in_progress 16, todo 15)
+10:02:25 task 204 task.status_changed done -> review (by user 2)
+10:02:33 task 204 task.status_changed done -> review (by user 2)
+
+"message": "Could not publish task events task.status_changed:75c8b51c-…"
+```
+
+Latency:
+
+```
+100 status changes, 2 clients on project 2 ...
+events received: 200/200  lost: 0  in 1.8s
+change-to-arrival ms: p50 7.4  p95 20.8  p99 59.8  max 60.0
+target p95 <= 250 ms: met
+target no lost events: met
+```
 
 ## What We Learned
-1. **Async allows cooperative I/O multiplexing**: When operations yield via `await asyncio.sleep()`, the server handles concurrent requests on a single thread without CPU contention.
-2. **Blocking code in `async def` is fatal**: A single `time.sleep()` call or blocking library call freezes the entire worker process, creating head-of-line blocking for all subsequent requests.
-3. **Timeouts are critical fault barriers**: Without strict timeouts (`asyncio.wait_for`), slow downstream services cause connection pools to deplete and cascade failures back to the client.
-4. **Where async is NOT enough**: CPU-heavy tasks or long-running workflows (> 2-3s) cannot run safely inside API coroutines; they must be offloaded to Celery background workers.
-
----
+Fill in after recording.
 
 ## Open Questions
-1. **Caching (Issue #99)**: Should summary metrics be cached in Redis with a short TTL (e.g. 15–30s) or invalidated on task mutations (`create`, `status`, `assign`)?
-2. **Background Jobs (Issue #101)**: Should long-running data exports and batch reports be processed via Celery task queues instead of synchronous/asynchronous HTTP endpoints?
+- At what subscriber count should the per-event access check be cached, and for how long can a
+  removed member keep receiving events?
+- Should a missed-publish (Redis refusing writes while subscriptions stay up) also tell clients
+  to reload, for example with a periodic "reload" hint?

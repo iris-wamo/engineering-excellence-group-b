@@ -21,3 +21,7 @@ test-cov: ## Run the full test suite with coverage
 .PHONY: load-test
 load-test: ## Load one endpoint and check p95/error targets (CLIENTS=20 DURATION=60 URL=...)
 	uv run python -m scripts.load_test --clients $(or $(CLIENTS),20) --duration $(or $(DURATION),60) $(if $(URL),--url $(URL))
+
+.PHONY: realtime-latency
+realtime-latency: ## p95 change-to-WebSocket-arrival vs target (EMAIL=... PASSWORD=... PROJECT=... CLIENTS=2 UPDATES=100)
+	uv run python -m scripts.realtime_latency --email $(EMAIL) --password $(PASSWORD) --project-id $(PROJECT) --clients $(or $(CLIENTS),2) --updates $(or $(UPDATES),100)

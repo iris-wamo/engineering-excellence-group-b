@@ -27,6 +27,13 @@ StreamEntry = tuple[str, dict[str, str]]
 XReadGroupReply = list[tuple[str, list[StreamEntry]]]
 
 
+class TaskEventHandler(Protocol):
+    """What the Pub/Sub consumer hands each event to: TaskEventProcessor, or the API's
+    WebSocket forwarder (app.websockets.task_activity.TaskEventForwarder)."""
+
+    async def process(self, event: TaskEvent) -> object: ...
+
+
 class PubSubTaskEventConsumer:
     """Subscribes to the task events channel.
 
@@ -35,7 +42,7 @@ class PubSubTaskEventConsumer:
     events are dropped and cannot be recovered. A message that fails to process is gone too.
     """
 
-    def __init__(self, redis: Redis, processor: TaskEventProcessor) -> None:
+    def __init__(self, redis: Redis, processor: TaskEventHandler) -> None:
         self.redis = redis
         self.processor = processor
         self.channel = settings.task_events_channel

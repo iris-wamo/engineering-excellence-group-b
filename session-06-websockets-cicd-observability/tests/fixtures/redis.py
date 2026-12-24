@@ -35,11 +35,19 @@ def with_database(url: RedisDsn, database: int) -> RedisDsn:
 
 @pytest.fixture(scope="session", autouse=True)
 def use_test_redis_db() -> Generator[None, None]:
-    """Point the app at the Redis test database. Only changes a setting, opens no connection."""
+    """Point the app at the Redis test database. Only changes settings, opens no connection.
+
+    Pub/Sub channels are shared by every database of a server, so the events channel gets a
+    test name too: a running API (its WebSocket forwarder subscribes) must not count as, or
+    receive from, a test's subscriber.
+    """
     original_redis_url = settings.redis_url
+    original_channel = settings.task_events_channel
     settings.redis_url = with_database(original_redis_url, TEST_REDIS_DB)
+    settings.task_events_channel = f"{original_channel}:test"
     yield
     settings.redis_url = original_redis_url
+    settings.task_events_channel = original_channel
 
 
 @pytest.fixture()

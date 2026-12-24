@@ -77,6 +77,10 @@ make docker-test-db
 ```
 
 - API docs: <http://localhost:8000/docs>
+- Real-time task events: `uv run python -m scripts.ws_client --email <email> --password <password>
+  --project-id <id>` prints a project's task events as they happen; `make realtime-latency
+  EMAIL=... PASSWORD=... PROJECT=...` measures change-to-arrival p95 (see
+  [`docs/session-06/realtime-events.md`](docs/session-06/realtime-events.md))
 - Flower: <http://127.0.0.1:5555> (or `FLOWER_PORT`), log in with `FLOWER_BASIC_AUTH`
 - Logs: `make docker-logs` (API) or `make docker-logs s=celery-worker`. Lines are JSON; set
   `LOG_FORMAT=text` for the plain format

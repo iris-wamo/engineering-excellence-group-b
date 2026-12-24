@@ -13,6 +13,7 @@ from app.db.mongo import close_mongo_client, init_mongo_indexes
 from app.db.redis import close_redis_client
 from app.observability.metrics import metrics_endpoint
 from app.observability.tracing import instrument_api
+from app.websockets.task_activity import forward_task_events
 
 configure_logging(level=settings.log_level, style=settings.log_format)
 
@@ -22,7 +23,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan context manager."""
     await init_mongo_indexes()
     try:
-        yield
+        # Task events from every API process reach this process's WebSocket subscribers
+        async with forward_task_events():
+            yield
     finally:
         try:
             await close_mongo_client()
